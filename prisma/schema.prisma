@@ -260,6 +260,8 @@ model Contractor {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   phaseSteps PhaseStep[]
+  // Services this contractor's labour attended — see Service.attendedById.
+  services   Service[]
 
   @@index([name])
   @@map("contractors")
@@ -706,6 +708,21 @@ model Service {
   reviewCompletedAt DateTime? @map("review_completed_at") @db.Timestamptz(3)
   reviewNote        String?   @map("review_note") @db.Text
 
+  // Who attended (the labour) — one contractor from the shared contractor list, optional because
+  // it's often only decided after the complaint is logged (editable later on the service page).
+  // SetNull, same as PhaseStep.contractor: deleting a contractor shouldn't take services with it.
+  attendedById String?     @map("attended_by_id")
+  attendedBy   Contractor? @relation(fields: [attendedById], references: [id], onDelete: SetNull)
+
+  // What the service cost — feeds the services reports' spend totals (see service-reports.ts).
+  amount Decimal? @db.Decimal(12, 2)
+
+  // What kind of problem this was — drives the "common issues" report. The list itself is
+  // user-extendable (see ServiceIssueType), so a new kind of complaint gets its own option rather
+  // than piling up under "Other".
+  issueTypeId String?           @map("issue_type_id")
+  issueType   ServiceIssueType? @relation(fields: [issueTypeId], references: [id], onDelete: SetNull)
+
   // Soft delete — same convention as Project (see lib/prisma.ts, which enforces the filter
   // centrally so every read path stays hidden without each query having to remember it).
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
@@ -717,7 +734,23 @@ model Service {
 
   @@index([deletedAt])
   @@index([clientId])
+  @@index([attendedById])
+  @@index([issueTypeId])
   @@map("services")
+}
+
+// The options behind a service's "Issue type" dropdown. Seeded with a starter list (see the
+// migration that created this table) and extended from the dropdown itself — "+ Add new issue
+// type" creates a row here. Names are unique, compared case-insensitively by the API so "lock"
+// and "Lock" don't become two options.
+model ServiceIssueType {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  services Service[]
+
+  @@map("service_issue_types")
 }
 
 // One open-ended work-item row on a service — there's no fixed stage list the way
@@ -741,6 +774,12 @@ model ServiceItem {
   // "unset/passed/failed" convention as ProcurementActionItem.qcPassed.
   qcPassed    Boolean?   @map("qc_passed")
   note        String?    @db.Text
+
+  // The service's "Customer review" row — the same review as the Customer review card
+  // (Service.reviewCompletedAt / reviewNote), kept in step both ways: filling either one fills the
+  // other with the same date and note (see service-review-sync.ts). Created when the service is
+  // marked completed, so the review also shows up in /my-tasks; at most one per service.
+  isCustomerReview Boolean @default(false) @map("is_customer_review")
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)

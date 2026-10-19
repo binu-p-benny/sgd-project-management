@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { getSession, isAdminEditor } from "@/lib/auth";
 import { ServicesList } from "@/components/services/ServicesList";
+import { ServiceReports } from "@/components/services/ServiceReports";
 import { getServiceStatus } from "@/lib/service";
 import { isProcurementStageOverrun, daysBlocked } from "@/lib/overrun";
 
@@ -40,6 +41,8 @@ export default async function ServicesPage() {
     const status = getServiceStatus(s.items, s.completedAt, s.reviewCompletedAt);
     return {
       ...s,
+      // A Prisma Decimal can't cross into the (client) ServicesList — only plain values can.
+      amount: s.amount === null ? null : s.amount.toNumber(),
       status,
       statusDays: status === "delayed" ? getServiceDelayDays(s.items) : null,
       // "in_progress" with every item's actual date filled in — status itself deliberately stays
@@ -86,6 +89,8 @@ export default async function ServicesPage() {
           New service
         </Link>
       </div>
+
+      <ServiceReports />
 
       {services.length === 0 ? (
         <p className="rounded-lg border border-dashed border-teal-500/40 bg-teal-500/5 py-10 text-center text-sm text-fg-muted dark:border-teal-500/30 dark:bg-teal-500/[0.04]">

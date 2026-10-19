@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
+import { syncServiceFromCustomerReviewItem } from "@/lib/service-review-sync";
 
 const dateOrNull = z
   .string()
@@ -51,6 +52,12 @@ export async function PATCH(
     where: { id },
     data: { ...rest, actualDate, qcPassed: newQcPassed },
   });
+
+  // The service's Customer review row — mirror what changed onto its Customer review card (see
+  // service-review-sync.ts), whether this came from the service page or /my-tasks.
+  if (updated.isCustomerReview) {
+    await syncServiceFromCustomerReviewItem(updated.serviceId, { actualDate, note: rest.note });
+  }
 
   return NextResponse.json(updated);
 }

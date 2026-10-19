@@ -9,8 +9,9 @@ const createContractorSchema = z.object({
   address: z.string().min(1),
 });
 
-/** Mirrors GET /api/clients — meant to power a future contractor search dropdown on project
- *  forms the same way ClientCombobox does today, once a project actually links to one. */
+/** Mirrors GET /api/clients' `?q=` search (capped at 20 matches). With no query it returns the
+ *  whole list instead — every caller without one (3C1's contractor pick, a service's "Who
+ *  attended") renders it as a plain dropdown, which must not silently drop contractors past 20. */
 export async function GET(request: NextRequest) {
   const session = await getSession();
   if (!session) {
@@ -24,7 +25,7 @@ export async function GET(request: NextRequest) {
       ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { phone: { contains: q } }] }
       : undefined,
     orderBy: { name: "asc" },
-    take: 20,
+    ...(q ? { take: 20 } : {}),
   });
 
   return NextResponse.json(contractors);

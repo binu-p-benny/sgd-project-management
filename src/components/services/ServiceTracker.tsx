@@ -49,6 +49,9 @@ export interface ServiceItemData {
   /** Set once the operation manager has reviewed this item's completion (see task-reviews.ts) —
    *  always false while actualDate is still null. */
   reviewed: boolean;
+  /** A service's Customer review row — the same review as the Customer review card below it,
+   *  kept in step both ways (see service-review-sync.ts). Never set on a WorkTask row. */
+  isCustomerReview?: boolean;
 }
 
 function toDateInputValue(iso: string | null): string {
@@ -266,6 +269,14 @@ export function ItemRow({
           <span className="shrink-0 rounded-full bg-overlay px-1.5 py-0.5 text-[10px] font-medium text-fg-muted ring-1 ring-inset ring-edge">
             {DEPARTMENT_LABELS[item.department]}
           </span>
+          {item.isCustomerReview && (
+            <span
+              className="shrink-0 rounded-full bg-fuchsia-500/10 px-1.5 py-0.5 text-[10px] font-medium text-fuchsia-700 ring-1 ring-inset ring-fuchsia-500/25 dark:text-fuchsia-400"
+              title="Same review as the Customer review card — completing either one completes both"
+            >
+              Customer review card
+            </span>
+          )}
           {item.reviewed && (
             <span className="shrink-0 rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 ring-1 ring-inset ring-violet-500/25 dark:text-violet-400">
               Reviewed

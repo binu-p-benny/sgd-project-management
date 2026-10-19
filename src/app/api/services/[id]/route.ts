@@ -3,6 +3,12 @@ import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSession, isAdminEditor } from "@/lib/auth";
+import { checkServiceDetailRefs, serviceDetailFieldsSchema } from "@/lib/service-fields";
+import {
+  ensureCustomerReviewItem,
+  syncCustomerReviewItemFromService,
+  syncServiceFromCustomerReviewItem,
+} from "@/lib/service-review-sync";
 
 export async function GET(
   _request: NextRequest,
@@ -33,18 +39,21 @@ const dateOrNull = z
   .optional()
   .transform((v) => (v === undefined ? undefined : v === null ? null : new Date(v)));
 
-const updateServiceSchema = z.object({
-  title: z.string().min(1).optional(),
-  clientId: z.string().min(1).optional(),
-  description: z.string().nullable().optional(),
-  // The only way completedAt is ever set or cleared — see the completion dropdown in the
-  // services list and getServiceStatus's "never inferred from items" rule.
-  completed: z.boolean().optional(),
-  // The customer review follow-up — see ServiceReviewCard and getServiceStatus's
-  // review_not_completed rule.
-  reviewCompletedAt: dateOrNull,
-  reviewNote: z.string().nullable().optional(),
-});
+const updateServiceSchema = z
+  .object({
+    title: z.string().min(1).optional(),
+    clientId: z.string().min(1).optional(),
+    description: z.string().nullable().optional(),
+    // The only way completedAt is ever set or cleared — see the completion dropdown in the
+    // services list and getServiceStatus's "never inferred from items" rule.
+    completed: z.boolean().optional(),
+    // The customer review follow-up — see ServiceReviewCard and getServiceStatus's
+    // review_not_completed rule.
+    reviewCompletedAt: dateOrNull,
+    reviewNote: z.string().nullable().optional(),
+  })
+  // Who attended / amount / issue type — see ServiceDetailsCard on the service page.
+  .merge(serviceDetailFieldsSchema);
 
 /** General service/client info is an admin-only proxy edit, same as Project's own edit form. */
 export async function PATCH(
@@ -81,8 +90,15 @@ export async function PATCH(
     }
   }
 
+  const refError = await checkServiceDetailRefs(parsed.data);
+  if (refError) {
+    return NextResponse.json({ error: refError }, { status: 400 });
+  }
+
   const { completed, ...rest } = parsed.data;
-  const data: Prisma.ServiceUpdateInput = { ...rest };
+  // Unchecked (plain foreign-key columns): clientId, attendedById and issueTypeId all travel as
+  // ids; undefined leaves a field as it is, null clears it.
+  const data: Prisma.ServiceUncheckedUpdateInput = { ...rest };
   if (completed !== undefined) {
     data.completedAt = completed ? new Date() : null;
     // Reopening clears any review recorded for the completion being undone — a later
@@ -93,7 +109,23 @@ export async function PATCH(
     }
   }
 
-  const service = await prisma.service.update({ where: { id }, data });
+  let service = await prisma.service.update({ where: { id }, data });
+
+  // Keep the Customer review card and its "Customer review" work-item row in step (see
+  // service-review-sync.ts).
+  if (completed === true && service.completedAt) {
+    // Completing creates (or adopts) the row — and if someone already ticked that row off before
+    // closing the service out, the card picks its date and note up rather than wiping the row.
+    const item = await ensureCustomerReviewItem({ id: service.id, completedAt: service.completedAt });
+    if (item.actualDate && !service.reviewCompletedAt) {
+      await syncServiceFromCustomerReviewItem(service.id, { actualDate: item.actualDate, note: item.note });
+      service = await prisma.service.findUniqueOrThrow({ where: { id } });
+    }
+  }
+  if (completed === false || parsed.data.reviewCompletedAt !== undefined || parsed.data.reviewNote !== undefined) {
+    await syncCustomerReviewItemFromService(service);
+  }
+
   return NextResponse.json(service);
 }
 

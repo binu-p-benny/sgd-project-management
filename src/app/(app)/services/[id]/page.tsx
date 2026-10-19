@@ -4,6 +4,7 @@ import { getSession, isAdminEditor } from "@/lib/auth";
 import { ServiceTracker } from "@/components/services/ServiceTracker";
 import { DeleteServiceButton } from "@/components/services/DeleteServiceButton";
 import { ServiceReviewCard } from "@/components/services/ServiceReviewCard";
+import { ServiceDetailsCard } from "@/components/services/ServiceDetailsCard";
 import { isProcurementStageOverrun } from "@/lib/overrun";
 import { getServiceStatus, getServiceReviewPlannedDate } from "@/lib/service";
 import { getTaskReviewsByIds } from "@/lib/task-reviews";
@@ -15,7 +16,12 @@ export default async function ServiceDetailPage({ params }: { params: Promise<{ 
 
   const service = await prisma.service.findUnique({
     where: { id },
-    include: { client: true, items: { orderBy: { createdAt: "asc" } } },
+    include: {
+      client: true,
+      items: { orderBy: { createdAt: "asc" } },
+      attendedBy: { select: { name: true } },
+      issueType: { select: { name: true } },
+    },
   });
   if (!service) notFound();
 
@@ -32,6 +38,8 @@ export default async function ServiceDetailPage({ params }: { params: Promise<{ 
   const canDelete = !!session && isAdminEditor(session);
   // The customer review is an admin-only proxy edit, same as the Project's own phase reviews.
   const canEditReview = canDelete;
+  // Issue type / who attended / amount — a service-level edit, same PATCH gate.
+  const canEditDetails = canDelete;
 
   return (
     <div className="flex flex-col gap-6">
@@ -75,6 +83,16 @@ export default async function ServiceDetailPage({ params }: { params: Promise<{ 
         </div>
       </div>
 
+      <ServiceDetailsCard
+        serviceId={service.id}
+        issueTypeId={service.issueTypeId}
+        issueTypeName={service.issueType?.name ?? null}
+        attendedById={service.attendedById}
+        attendedByName={service.attendedBy?.name ?? null}
+        amount={service.amount === null ? null : service.amount.toNumber()}
+        canEdit={canEditDetails}
+      />
+
       <ServiceTracker
         serviceId={service.id}
         canEdit={canEdit}
@@ -89,6 +107,7 @@ export default async function ServiceDetailPage({ params }: { params: Promise<{ 
           note: item.note,
           overrun: isProcurementStageOverrun(item.plannedDate, item.actualDate),
           reviewed: reviewedTaskIds.has(`service_item:${item.id}`),
+          isCustomerReview: item.isCustomerReview,
         }))}
       />
 
@@ -99,6 +118,7 @@ export default async function ServiceDetailPage({ params }: { params: Promise<{ 
           reviewCompletedAt={service.reviewCompletedAt?.toISOString() ?? null}
           reviewNote={service.reviewNote}
           canEdit={canEditReview}
+          linkedToWorkItem={service.items.some((item) => item.isCustomerReview)}
         />
       )}
     </div>

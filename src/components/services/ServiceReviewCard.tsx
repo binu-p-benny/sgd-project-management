@@ -46,12 +46,16 @@ export function ServiceReviewCard({
   reviewCompletedAt,
   reviewNote,
   canEdit,
+  linkedToWorkItem = false,
 }: {
   serviceId: string;
   plannedDate: string;
   reviewCompletedAt: string | null;
   reviewNote: string | null;
   canEdit: boolean;
+  /** The service has a "Customer review" work-item row — the same review (see
+   *  service-review-sync.ts), so saving here completes that row too and vice versa. */
+  linkedToWorkItem?: boolean;
 }) {
   const router = useRouter();
   const [actualDraft, setActualDraft] = useSyncedDraft(reviewCompletedAt, toDateInputValue);
@@ -101,6 +105,11 @@ export function ServiceReviewCard({
         <div>
           <h3 className="font-medium text-fg">Customer review</h3>
           <p className="text-xs text-fg-muted">Client feedback after completion — doesn&apos;t reopen the work itself</p>
+          {linkedToWorkItem && (
+            <p className="mt-0.5 text-xs text-fuchsia-700 dark:text-fuchsia-400">
+              Same review as the &ldquo;Customer review&rdquo; work item above — saving either one updates both
+            </p>
+          )}
         </div>
       </div>
 

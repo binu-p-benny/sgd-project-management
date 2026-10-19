@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ClientCombobox, type SelectedClient } from "@/components/clients/ClientCombobox";
 import { Spinner } from "@/components/ui/Spinner";
+import { ContractorSelect, IssueTypeSelect, parseAmountInput } from "@/components/services/ServiceDetailInputs";
 
 const inputClass =
   "h-12 w-full rounded-lg border border-edge bg-bg px-3 text-base text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/30";
@@ -17,6 +18,9 @@ export default function NewServicePage() {
   const [form, setForm] = useState({
     title: "",
     description: "",
+    issueTypeId: "",
+    attendedById: "",
+    amount: "",
   });
 
   function update<K extends keyof typeof form>(key: K, value: string) {
@@ -32,12 +36,27 @@ export default function NewServicePage() {
       return;
     }
 
+    const amount = parseAmountInput(form.amount);
+    if (amount === undefined) {
+      setError("Service amount must be a number (0 or more)");
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch("/api/services", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, clientId: client.id }),
+        body: JSON.stringify({
+          title: form.title,
+          description: form.description,
+          clientId: client.id,
+          // Each of these is optional — who attended and the amount are often only known later,
+          // and can be filled in from the service page then.
+          issueTypeId: form.issueTypeId || null,
+          attendedById: form.attendedById || null,
+          amount,
+        }),
       });
 
       if (!res.ok) {
@@ -85,6 +104,18 @@ export default function NewServicePage() {
         <ClientCombobox id="client" value={client} onChange={setClient} />
 
         <div className="flex flex-col gap-1.5">
+          <label htmlFor="issueType" className={labelClass}>
+            Issue type
+          </label>
+          <IssueTypeSelect
+            id="issueType"
+            value={form.issueTypeId}
+            onChange={(v) => update("issueTypeId", v)}
+            className={inputClass}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
           <label htmlFor="description" className={labelClass}>
             Service description
           </label>
@@ -94,6 +125,35 @@ export default function NewServicePage() {
             value={form.description}
             onChange={(e) => update("description", e.target.value)}
             className="w-full rounded-lg border border-edge bg-bg px-3 py-2.5 text-base text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/30"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="attendedBy" className={labelClass}>
+            Who attended (labour)
+          </label>
+          <ContractorSelect
+            id="attendedBy"
+            value={form.attendedById}
+            onChange={(v) => update("attendedById", v)}
+            className={inputClass}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="amount" className={labelClass}>
+            Service amount (INR)
+          </label>
+          <input
+            id="amount"
+            type="number"
+            inputMode="decimal"
+            min="0"
+            step="0.01"
+            value={form.amount}
+            onChange={(e) => update("amount", e.target.value)}
+            className={inputClass}
+            placeholder="e.g. 1500"
           />
         </div>
 

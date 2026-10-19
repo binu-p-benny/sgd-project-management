@@ -3,12 +3,15 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
 import { addWorkingDays } from "@/lib/working-days";
+import { checkServiceDetailRefs, serviceDetailFieldsSchema } from "@/lib/service-fields";
 
-const createServiceSchema = z.object({
-  title: z.string().min(1),
-  clientId: z.string().min(1),
-  description: z.string().nullable().optional(),
-});
+const createServiceSchema = z
+  .object({
+    title: z.string().min(1),
+    clientId: z.string().min(1),
+    description: z.string().nullable().optional(),
+  })
+  .merge(serviceDetailFieldsSchema);
 
 /**
  * Creates a standalone service — no phase steps, no procurement rows. Seeded with one work item,
@@ -34,6 +37,10 @@ export async function POST(request: NextRequest) {
   if (!client) {
     return NextResponse.json({ error: "Client not found" }, { status: 400 });
   }
+  const refError = await checkServiceDetailRefs(data);
+  if (refError) {
+    return NextResponse.json({ error: refError }, { status: 400 });
+  }
 
   const service = await prisma.$transaction(async (tx) => {
     const created = await tx.service.create({
@@ -41,6 +48,9 @@ export async function POST(request: NextRequest) {
         title: data.title,
         clientId: data.clientId,
         description: data.description || null,
+        attendedById: data.attendedById ?? null,
+        amount: data.amount ?? null,
+        issueTypeId: data.issueTypeId ?? null,
       },
     });
 

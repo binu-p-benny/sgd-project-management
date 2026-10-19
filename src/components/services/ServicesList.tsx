@@ -21,14 +21,32 @@ export interface ServiceListRow {
 
 type StatusFilter = "all" | ServiceStatus;
 
-const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
-  { value: "all", label: "Any status" },
-  { value: "not_started", label: SERVICE_STATUS_LABELS.not_started },
-  { value: "in_progress", label: SERVICE_STATUS_LABELS.in_progress },
-  { value: "delayed", label: SERVICE_STATUS_LABELS.delayed },
-  { value: "completed", label: SERVICE_STATUS_LABELS.completed },
-  { value: "review_not_completed", label: SERVICE_STATUS_LABELS.review_not_completed },
+/** Open = not yet marked completed; Completed = marked completed (whether or not its customer
+ *  review is in yet — review_not_completed lives here too, it's a completed service). Keyed off
+ *  completedAt, the one thing that makes a service "completed" (see getServiceStatus). */
+type ServiceTab = "open" | "completed";
+
+const TABS: { key: ServiceTab; label: string }[] = [
+  { key: "open", label: "Open" },
+  { key: "completed", label: "Completed" },
 ];
+
+/** Each tab only offers the statuses that can actually appear in it. */
+const STATUS_OPTIONS: Record<ServiceTab, { value: StatusFilter; label: string }[]> = {
+  open: [
+    { value: "all", label: "Any status" },
+    { value: "not_started", label: SERVICE_STATUS_LABELS.not_started },
+    { value: "in_progress", label: SERVICE_STATUS_LABELS.in_progress },
+    { value: "delayed", label: SERVICE_STATUS_LABELS.delayed },
+  ],
+  completed: [
+    { value: "all", label: "Any status" },
+    { value: "completed", label: SERVICE_STATUS_LABELS.completed },
+    { value: "review_not_completed", label: SERVICE_STATUS_LABELS.review_not_completed },
+  ],
+};
+
+const serviceTab = (s: { completedAt: Date | null }): ServiceTab => (s.completedAt ? "completed" : "open");
 
 const filterControlCls =
   "h-10 min-w-0 rounded-lg border border-edge bg-bg px-2 text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 sm:h-8 sm:text-xs";
@@ -48,12 +66,28 @@ function formatServiceStatusLabel(status: ServiceStatus, days: number | null, al
 }
 
 export function ServicesList({ services, canDelete }: { services: ServiceListRow[]; canDelete: boolean }) {
+  const [activeTab, setActiveTab] = useState<ServiceTab>("open");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
+  // Open keeps the page's own newest-first order; Completed reads best most-recently-closed first.
+  const tabServices: Record<ServiceTab, ServiceListRow[]> = {
+    open: services.filter((s) => serviceTab(s) === "open"),
+    completed: services
+      .filter((s) => serviceTab(s) === "completed")
+      .sort((a, b) => new Date(b.completedAt!).getTime() - new Date(a.completedAt!).getTime()),
+  };
+  const activeTabServices = tabServices[activeTab];
+
+  function switchTab(tab: ServiceTab) {
+    setActiveTab(tab);
+    // A status picked on the other tab can't match anything here.
+    setStatusFilter("all");
+  }
+
   const normalizedQuery = query.trim().toLowerCase();
   const filtersActive = normalizedQuery !== "" || statusFilter !== "all";
-  const visible = services.filter((s) => {
+  const visible = activeTabServices.filter((s) => {
     const matchesQuery =
       !normalizedQuery ||
       s.title.toLowerCase().includes(normalizedQuery) ||
@@ -69,6 +103,27 @@ export function ServicesList({ services, canDelete }: { services: ServiceListRow
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap gap-2 border-b border-edge">
+        {TABS.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => switchTab(tab.key)}
+            aria-current={tab.key === activeTab}
+            className={
+              tab.key === activeTab
+                ? "flex items-center gap-2 border-b-2 border-teal-500 px-3 py-2 text-sm font-semibold text-fg"
+                : "flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-fg-muted hover:text-fg"
+            }
+          >
+            {tab.label}
+            <span className="rounded-full bg-overlay px-2 py-0.5 text-xs font-medium text-fg-muted ring-1 ring-inset ring-edge">
+              {tabServices[tab.key].length}
+            </span>
+          </button>
+        ))}
+      </div>
+
       <div className="flex flex-wrap items-center gap-2">
         <input
           type="text"
@@ -83,7 +138,7 @@ export function ServicesList({ services, canDelete }: { services: ServiceListRow
           onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
           className={filterControlCls}
         >
-          {STATUS_OPTIONS.map((o) => (
+          {STATUS_OPTIONS[activeTab].map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
             </option>
@@ -95,7 +150,7 @@ export function ServicesList({ services, canDelete }: { services: ServiceListRow
               Clear
             </button>
             <span className="text-xs text-fg-muted">
-              {visible.length} of {services.length}
+              {visible.length} of {activeTabServices.length}
             </span>
           </>
         )}
@@ -103,7 +158,11 @@ export function ServicesList({ services, canDelete }: { services: ServiceListRow
 
       {visible.length === 0 ? (
         <p className="rounded-lg border border-dashed border-teal-500/40 bg-teal-500/5 py-10 text-center text-sm text-fg-muted dark:border-teal-500/30 dark:bg-teal-500/[0.04]">
-          No services match these filters.
+          {activeTabServices.length === 0
+            ? activeTab === "open"
+              ? "No open services — everything has been marked completed."
+              : "No completed services yet."
+            : "No services match these filters."}
         </p>
       ) : (
         <>
