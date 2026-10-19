@@ -10,6 +10,7 @@ import {
 } from "@/lib/procurement";
 import { PROCUREMENT_STAGES, firstUnfilledStage, type StageSpec } from "@/lib/project-filters";
 import { addWorkingDays } from "@/lib/working-days";
+import { WORK_BLOCK_LINK_INCLUDE, workBlockLinkLabel } from "@/lib/work-block-links";
 import {
   DERIVED_STEP_CODES,
   MANUAL_CONTRACTOR_STEP_CODES,
@@ -115,6 +116,9 @@ export interface UnifiedTask {
   gateBlockedBy: string[] | null;
   // Whether this row's completion needs a Pass/Fail pair instead of one "Mark complete" button.
   isPassFail: boolean;
+  // kind === "work_task" only — its Additional works block is flagged as an escalation (see
+  // WorkBlock.isEscalation); the task tables show an "Escalation" badge for it. Absent elsewhere.
+  isEscalation?: boolean;
   // Enough for the client to PATCH the right endpoint with the right body — see /my-tasks'
   // TaskTable, which branches on `kind` to decide which of these fields it actually needs.
   refId: string;
@@ -866,44 +870,53 @@ async function buildWorkTaskTasks(department: Department | null): Promise<Unifie
       workBlock: {
         select: {
           label: true,
+          isEscalation: true,
+          linkedStageLabel: true,
+          ...WORK_BLOCK_LINK_INCLUDE,
           project: { select: { id: true, name: true, currentPhase: true, client: { select: { name: true } } } },
         },
       },
     },
   });
 
-  return tasks.map((task) => ({
-    id: `work_task:${task.id}`,
-    kind: "work_task" as const,
-    phase: task.workBlock.project.currentPhase === "completed" ? "phase_3" : task.workBlock.project.currentPhase,
-    taskLabel: task.taskLabel,
-    subTaskLabel: task.workBlock.label,
-    project: task.workBlock.project,
-    department: task.department,
-    secondaryDepartment: null,
-    status: "not_started" as const,
-    plannedDate: task.plannedDate?.toISOString() ?? null,
-    actualDate: null,
-    overrun: isProcurementStageOverrun(task.plannedDate, null),
-    qcPassed: task.qcPassed,
-    notes: task.note,
-    blockedReason: null,
-    blockedNote: null,
-    gateBlockedBy: null,
-    isPassFail: task.isPassFail,
-    refId: task.id,
-    dateField: "actualDate",
-    noteField: "note",
-    stepCode: null,
-    actionItemSource: null,
-    contractorId: null,
-    contractorName: null,
-    contractorPlannedDate: null,
-    contractorOverdue: false,
-    manualPlannedStartDate: null,
-    manualPlannedEndDate: null,
-    completedByDepartment: null,
-  }));
+  return tasks.map((task) => {
+    // What the block is linked to travels with its rows, same idea as a follow-up's card label —
+    // "Section escalation · Section · Arrived for powder coating".
+    const linkLabel = workBlockLinkLabel(task.workBlock);
+    return {
+      id: `work_task:${task.id}`,
+      kind: "work_task" as const,
+      phase: task.workBlock.project.currentPhase === "completed" ? "phase_3" : task.workBlock.project.currentPhase,
+      taskLabel: task.taskLabel,
+      subTaskLabel: linkLabel ? `${task.workBlock.label} · ${linkLabel}` : task.workBlock.label,
+      isEscalation: task.workBlock.isEscalation,
+      project: task.workBlock.project,
+      department: task.department,
+      secondaryDepartment: null,
+      status: "not_started" as const,
+      plannedDate: task.plannedDate?.toISOString() ?? null,
+      actualDate: null,
+      overrun: isProcurementStageOverrun(task.plannedDate, null),
+      qcPassed: task.qcPassed,
+      notes: task.note,
+      blockedReason: null,
+      blockedNote: null,
+      gateBlockedBy: null,
+      isPassFail: task.isPassFail,
+      refId: task.id,
+      dateField: "actualDate",
+      noteField: "note",
+      stepCode: null,
+      actionItemSource: null,
+      contractorId: null,
+      contractorName: null,
+      contractorPlannedDate: null,
+      contractorOverdue: false,
+      manualPlannedStartDate: null,
+      manualPlannedEndDate: null,
+      completedByDepartment: null,
+    };
+  });
 }
 
 /**

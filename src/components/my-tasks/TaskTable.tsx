@@ -8,6 +8,7 @@ import type { UnifiedTask } from "@/lib/unified-tasks";
 import { taskGroupTab, type TaskGroupTab } from "@/lib/task-tabs";
 import { isDueToday } from "@/lib/overrun";
 import { Spinner } from "@/components/ui/Spinner";
+import { EscalationBadge } from "@/components/ui/EscalationBadge";
 import {
   BLOCKED_REASON_LABELS,
   BLOCKED_REASON_OPTIONS,
@@ -1263,6 +1264,7 @@ function TaskRow({ task, isAdmin }: { task: UnifiedTask; isAdmin: boolean }) {
             <>
               <div className="flex items-center gap-1.5">
                 <div className="text-sm font-medium text-fg">{taskLabelWithDateSuffix(task)}</div>
+                {task.isEscalation && <EscalationBadge />}
                 {s.isWorkTask && <EditPencilButton onClick={s.startEditMeta} />}
               </div>
               {task.subTaskLabel && <div className="text-xs text-fg-muted">{task.subTaskLabel}</div>}
@@ -1380,6 +1382,11 @@ function TaskAccordionItem({ task, isAdmin }: { task: UnifiedTask; isAdmin: bool
           <div className="text-sm text-fg">
             {taskLabelWithDateSuffix(task)}
             {task.subTaskLabel ? <span className="text-fg-muted"> — {task.subTaskLabel}</span> : null}
+            {task.isEscalation && (
+              <span className="ml-1.5 align-middle">
+                <EscalationBadge />
+              </span>
+            )}
           </div>
           {!open && s.isPhaseStep && task.status === "blocked" && (
             <div className="text-xs font-medium text-red-600 dark:text-red-400">

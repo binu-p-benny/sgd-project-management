@@ -13,6 +13,12 @@ import { WebsiteReviewCard } from "@/components/projects/WebsiteReviewCard";
 import { InstallationWindowCard } from "@/components/projects/InstallationWindowCard";
 import { AluminumFrameworkWindowCard } from "@/components/projects/AluminumFrameworkWindowCard";
 import { AdditionalWorks, type WorkBlockData } from "@/components/projects/AdditionalWorks";
+import {
+  WORK_BLOCK_LINK_INCLUDE,
+  buildWorkBlockLinkOptions,
+  workBlockCurrentLinkKey,
+  workBlockLinkLabel,
+} from "@/lib/work-block-links";
 import { ProductionMaterialDeliveryTracker } from "@/components/projects/ProductionMaterialDeliveryTracker";
 import { StepProgressBar } from "@/components/projects/StepProgressBar";
 import { TaskCard } from "@/components/my-tasks/TaskCard";
@@ -360,7 +366,7 @@ export default async function ProjectDetailPage({
   const workBlocks = await prisma.workBlock.findMany({
     where: { projectId: id },
     orderBy: { createdAt: "asc" },
-    include: { tasks: { orderBy: { createdAt: "asc" } } },
+    include: { tasks: { orderBy: { createdAt: "asc" } }, ...WORK_BLOCK_LINK_INCLUDE },
   });
   function mapWorkTasks(tasks: (typeof workBlocks)[number]["tasks"]) {
     return tasks.map((task) => ({
@@ -386,8 +392,14 @@ export default async function ProjectDetailPage({
       id: block.id,
       label: block.label,
       blockedWork: block.blockedPhaseStepId !== null,
+      isEscalation: block.isEscalation,
+      linkLabel: workBlockLinkLabel(block),
+      linkKey: workBlockCurrentLinkKey(block),
       tasks: mapWorkTasks(block.tasks),
     }));
+  // What an Additional works block can be "Linked to" — this project's own Phase 2/3 steps and
+  // tracker rows (never Phase 1), see buildWorkBlockLinkOptions.
+  const workBlockLinkOptions = buildWorkBlockLinkOptions(project);
   // Sorted back into PRODUCTION_MATERIAL_DELIVERY_TASKS' own fixed order — see that const's own
   // comment for why createdAt asc alone (mapWorkTasks' own tasks query) can't be trusted here.
   const productionMaterialDeliveryTaskOrder = new Map(
@@ -1248,7 +1260,12 @@ export default async function ProjectDetailPage({
         </div>
       )}
 
-      <AdditionalWorks projectId={project.id} blocks={additionalWorkBlocks} canEdit={canEditEverything} />
+      <AdditionalWorks
+        projectId={project.id}
+        blocks={additionalWorkBlocks}
+        canEdit={canEditEverything}
+        linkOptions={workBlockLinkOptions}
+      />
 
       <FollowUpsSection groups={followUpGroups} />
 

@@ -369,7 +369,8 @@ model PhaseStep {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   statusLogs        StepStatusLog[]
-  blockedWorkBlocks WorkBlock[]
+  blockedWorkBlocks WorkBlock[]     @relation("WorkBlockBlockedStep")
+  linkedWorkBlocks  WorkBlock[]     @relation("WorkBlockLinkedStep")
   followUps         FollowUpTask[]
   notifications     Notification[]
   actionItems       PhaseStepActionItem[]
@@ -518,8 +519,9 @@ model ProcurementItem {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  actionItems ProcurementActionItem[]
-  followUps   FollowUpTask[]
+  actionItems      ProcurementActionItem[]
+  followUps        FollowUpTask[]
+  linkedWorkBlocks WorkBlock[]
 
   @@index([projectId])
   @@index([itemType])
@@ -616,8 +618,9 @@ model GlassPurchaseOrder {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  actionItems GlassActionItem[]
-  followUps   FollowUpTask[]
+  actionItems      GlassActionItem[]
+  followUps        FollowUpTask[]
+  linkedWorkBlocks WorkBlock[]
 
   @@map("glass_purchase_orders")
 }
@@ -763,7 +766,24 @@ model WorkBlock {
   // badge and feeds the "N/M tasks completed" line on /projects' Status column for that blocked
   // step; nothing else reads it. SetNull so deleting the step never takes the block with it.
   blockedPhaseStepId String?    @map("blocked_phase_step_id")
-  blockedPhaseStep   PhaseStep? @relation(fields: [blockedPhaseStepId], references: [id], onDelete: SetNull)
+  blockedPhaseStep   PhaseStep? @relation("WorkBlockBlockedStep", fields: [blockedPhaseStepId], references: [id], onDelete: SetNull)
+
+  // What this extra work is about — at most one of the three, picked when the block is added (or
+  // edited) from the "Linked to" dropdown: a Phase 2/3 step, or one row of a procurement item's /
+  // the glass PO's tracker (linkedStageLabel, worded exactly as that tracker words it — same
+  // convention as FollowUpTask.stageLabel). Phase 1 is never offered. Display only: nothing about
+  // the linked task's own status or schedule reads it. SetNull so the block outlives its target.
+  linkedPhaseStepId          String?             @map("linked_phase_step_id")
+  linkedPhaseStep            PhaseStep?          @relation("WorkBlockLinkedStep", fields: [linkedPhaseStepId], references: [id], onDelete: SetNull)
+  linkedProcurementItemId    String?             @map("linked_procurement_item_id")
+  linkedProcurementItem      ProcurementItem?    @relation(fields: [linkedProcurementItemId], references: [id], onDelete: SetNull)
+  linkedGlassPurchaseOrderId String?             @map("linked_glass_purchase_order_id")
+  linkedGlassPurchaseOrder   GlassPurchaseOrder? @relation(fields: [linkedGlassPurchaseOrderId], references: [id], onDelete: SetNull)
+  linkedStageLabel           String?             @map("linked_stage_label")
+
+  // Flagged as an escalation when added (or later) — shows an "Escalation" badge on the block and
+  // on each of its rows in /my-tasks and /open-work, so escalated extra work stands out.
+  isEscalation Boolean @default(false) @map("is_escalation")
 
   // Soft delete, same convention as Project/Service (see lib/prisma.ts, which enforces the
   // filter centrally): a mistaken delete keeps the block and all its rows in the database.
@@ -776,6 +796,9 @@ model WorkBlock {
 
   @@index([projectId])
   @@index([deletedAt])
+  @@index([linkedPhaseStepId])
+  @@index([linkedProcurementItemId])
+  @@index([linkedGlassPurchaseOrderId])
   @@map("work_blocks")
 }
 

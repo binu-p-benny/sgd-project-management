@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession, isAdminEditor } from "@/lib/auth";
 import { ASSIGNABLE_DEPARTMENTS } from "@/lib/labels";
+import { resolveWorkBlockLink, workBlockLinkSchema } from "@/lib/work-block-links";
 
 const taskSchema = z.object({
   taskLabel: z.string().trim().min(1, "A task name is required"),
@@ -17,6 +18,10 @@ const createSchema = z.object({
   // step it exists to resolve, and lets its first rows be created in the same call.
   blockedPhaseStepId: z.string().min(1).optional(),
   tasks: z.array(taskSchema).optional(),
+  // "Linked to" — the Phase 2/3 step or tracker row this extra work is about (see
+  // work-block-links.ts), and whether it is an escalation. Both optional.
+  link: workBlockLinkSchema.nullable().optional(),
+  isEscalation: z.boolean().optional(),
 });
 
 /**
@@ -51,7 +56,7 @@ export async function POST(
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { label, blockedPhaseStepId, tasks } = parsed.data;
+  const { label, blockedPhaseStepId, tasks, link, isEscalation } = parsed.data;
   if (blockedPhaseStepId) {
     const step = await prisma.phaseStep.findFirst({ where: { id: blockedPhaseStepId, projectId: id }, select: { id: true } });
     if (!step) {
@@ -59,11 +64,18 @@ export async function POST(
     }
   }
 
+  const resolvedLink = await resolveWorkBlockLink(id, link ?? null);
+  if ("error" in resolvedLink) {
+    return NextResponse.json({ error: resolvedLink.error }, { status: 400 });
+  }
+
   const block = await prisma.workBlock.create({
     data: {
       projectId: id,
       label,
       blockedPhaseStepId: blockedPhaseStepId ?? null,
+      ...resolvedLink.columns,
+      isEscalation: isEscalation ?? false,
       ...(tasks && tasks.length > 0
         ? {
             tasks: {

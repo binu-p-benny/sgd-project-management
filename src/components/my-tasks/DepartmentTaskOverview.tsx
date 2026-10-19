@@ -6,6 +6,7 @@ import type { UnifiedTask } from "@/lib/unified-tasks";
 import { taskGroupTab, type TaskGroupTab } from "@/lib/task-tabs";
 import { isDueToday } from "@/lib/overrun";
 import { DEPARTMENT_LABELS } from "@/lib/labels";
+import { EscalationBadge } from "@/components/ui/EscalationBadge";
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
@@ -126,6 +127,11 @@ function TaskRow({ task }: { task: UnifiedTask }) {
         <div className="text-sm text-fg">
           {task.taskLabel}
           {task.subTaskLabel ? <span className="text-fg-muted"> — {task.subTaskLabel}</span> : null}
+          {task.isEscalation && (
+            <span className="ml-1.5 align-middle">
+              <EscalationBadge />
+            </span>
+          )}
           <span className="ml-1.5 text-[10px] uppercase tracking-wide text-fg-subtle">{formatPhase(task.phase)}</span>
         </div>
       </div>

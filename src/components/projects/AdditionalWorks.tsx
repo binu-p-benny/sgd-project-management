@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/Spinner";
 import { AddItemRow, ItemRow, type ServiceItemData } from "@/components/services/ServiceTracker";
+import { EscalationBadge } from "@/components/ui/EscalationBadge";
+import type { WorkBlockLinkOption } from "@/lib/work-block-links";
 
 /** A work row has exactly a service item's shape (see WorkTask in schema.prisma), so it renders
  *  through the very same row component — this is just the name the rest of this file uses. */
@@ -14,7 +16,116 @@ export interface WorkBlockData {
   label: string;
   /** Created from a step's "Confirm block" modal — see WorkBlock.blockedPhaseStepId. */
   blockedWork?: boolean;
+  /** Flagged as an escalation — see WorkBlock.isEscalation. */
+  isEscalation: boolean;
+  /** What it's linked to, worded for display ("Section · Arrived for powder coating"), and the
+   *  matching "Linked to" option key to preselect when editing — both null when unlinked. */
+  linkLabel: string | null;
+  linkKey: string | null;
   tasks: WorkTaskData[];
+}
+
+const fieldClass =
+  "h-10 w-full rounded-lg border border-edge bg-bg px-3 text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-50";
+
+interface BlockDetailsDraft {
+  label: string;
+  linkKey: string;
+  isEscalation: boolean;
+}
+
+/** Label, "Linked to" and the escalation switch — shared by adding a block and editing one. The
+ *  link options are grouped by where they live on the page (Phase 2/3 steps, each tracker). */
+function BlockDetailsFields({
+  draft,
+  onChange,
+  linkOptions,
+  disabled,
+  onEnter,
+  onEscape,
+}: {
+  draft: BlockDetailsDraft;
+  onChange: (draft: BlockDetailsDraft) => void;
+  linkOptions: WorkBlockLinkOption[];
+  disabled: boolean;
+  onEnter: () => void;
+  onEscape: () => void;
+}) {
+  const groups = new Map<string, WorkBlockLinkOption[]>();
+  for (const option of linkOptions) groups.set(option.group, [...(groups.get(option.group) ?? []), option]);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <label htmlFor="work-block-label" className="text-xs font-medium text-fg-muted">
+          Work block label
+        </label>
+        <input
+          id="work-block-label"
+          type="text"
+          autoFocus
+          maxLength={120}
+          placeholder="e.g. Extra balcony railing"
+          value={draft.label}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...draft, label: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") onEnter();
+            if (e.key === "Escape") onEscape();
+          }}
+          className={fieldClass}
+        />
+      </div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <label htmlFor="work-block-link" className="text-xs font-medium text-fg-muted">
+            Linked to <span className="font-normal text-fg-subtle">(optional)</span>
+          </label>
+          <select
+            id="work-block-link"
+            value={draft.linkKey}
+            disabled={disabled}
+            onChange={(e) => onChange({ ...draft, linkKey: e.target.value })}
+            className={fieldClass}
+          >
+            <option value="">Not linked to a task</option>
+            {[...groups].map(([group, options]) => (
+              <optgroup key={group} label={group}>
+                {options.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    {o.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        <label className="flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border border-edge px-3 text-sm text-fg">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={draft.isEscalation}
+            aria-label="Escalation"
+            disabled={disabled}
+            onClick={() => onChange({ ...draft, isEscalation: !draft.isEscalation })}
+            className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+              draft.isEscalation ? "bg-orange-500" : "bg-edge-2"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${draft.isEscalation ? "left-[18px]" : "left-0.5"}`}
+            />
+          </button>
+          Escalation
+        </label>
+      </div>
+    </div>
+  );
+}
+
+/** The body for POST/PATCH — the chosen option's link, or null for "Not linked". */
+function linkPayload(linkKey: string, linkOptions: WorkBlockLinkOption[]) {
+  return linkOptions.find((o) => o.key === linkKey)?.link ?? null;
 }
 
 const BLOCKS_ICON = (
@@ -97,9 +208,56 @@ function DeleteBlockButton({ blockId, label }: { blockId: string; label: string 
 
 /** One work block — its label as the card heading, then the same task table a service's work
  *  items use, with "+ Add row" at the bottom. */
-function WorkBlockCard({ block, canEdit }: { block: WorkBlockData; canEdit: boolean }) {
+function WorkBlockCard({
+  block,
+  canEdit,
+  linkOptions,
+}: {
+  block: WorkBlockData;
+  canEdit: boolean;
+  linkOptions: WorkBlockLinkOption[];
+}) {
   const router = useRouter();
   const doneCount = block.tasks.filter((t) => t.actualDate !== null).length;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<BlockDetailsDraft>({ label: block.label, linkKey: block.linkKey ?? "", isEscalation: block.isEscalation });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function startEditing() {
+    setDraft({ label: block.label, linkKey: block.linkKey ?? "", isEscalation: block.isEscalation });
+    setError(null);
+    setEditing(true);
+  }
+
+  async function saveDetails() {
+    if (!draft.label.trim()) {
+      setError("Enter a label for this work block");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/work-blocks/${block.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: draft.label.trim(), link: linkPayload(draft.linkKey, linkOptions), isEscalation: draft.isEscalation }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const message = data.error?.fieldErrors?.label?.[0] ?? (typeof data.error === "string" ? data.error : null);
+        setError(message ?? "Could not save this work block");
+        setSaving(false);
+        return;
+      }
+      setSaving(false);
+      setEditing(false);
+      router.refresh();
+    } catch {
+      setError("Could not reach the server");
+      setSaving(false);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-edge bg-surface p-4">
@@ -108,9 +266,19 @@ function WorkBlockCard({ block, canEdit }: { block: WorkBlockData; canEdit: bool
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-overlay text-fg-muted">
             {BLOCKS_ICON}
           </span>
-          <h3 className="truncate font-medium text-fg" title={block.label}>
-            {block.label}
-          </h3>
+          <div className="min-w-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h3 className="truncate font-medium text-fg" title={block.label}>
+                {block.label}
+              </h3>
+              {block.isEscalation && <EscalationBadge />}
+            </div>
+            {block.linkLabel && (
+              <p className="truncate text-xs text-fg-muted" title={`Linked to ${block.linkLabel}`}>
+                Linked to <span className="font-medium text-fg">{block.linkLabel}</span>
+              </p>
+            )}
+          </div>
           {block.blockedWork && (
             <span className="shrink-0 rounded-full bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-700 ring-1 ring-inset ring-red-500/25 dark:text-red-400">
               Blocked work tasks
@@ -123,9 +291,51 @@ function WorkBlockCard({ block, canEdit }: { block: WorkBlockData; canEdit: bool
               {doneCount} / {block.tasks.length} done
             </span>
           )}
+          {canEdit && !editing && (
+            <button
+              type="button"
+              aria-label={`Edit work block ${block.label}`}
+              onClick={startEditing}
+              className="rounded-lg border border-edge px-2.5 py-1 text-xs font-medium text-fg-muted transition-colors hover:bg-overlay hover:text-fg"
+            >
+              Edit
+            </button>
+          )}
           {canEdit && <DeleteBlockButton blockId={block.id} label={block.label} />}
         </div>
       </div>
+
+      {editing && (
+        <div className="flex flex-col gap-2 rounded-lg border border-edge bg-overlay/40 p-3">
+          <BlockDetailsFields
+            draft={draft}
+            onChange={setDraft}
+            linkOptions={linkOptions}
+            disabled={saving}
+            onEnter={saveDetails}
+            onEscape={() => setEditing(false)}
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              disabled={saving}
+              className="flex h-9 items-center justify-center rounded-lg border border-edge px-4 text-xs font-medium text-fg-muted transition-colors hover:bg-overlay disabled:opacity-40"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={saveDetails}
+              disabled={saving}
+              className="flex h-9 items-center justify-center rounded-lg bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent-2 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {saving ? <Spinner className="h-3.5 w-3.5" /> : "Save"}
+            </button>
+            {error && <span className="text-xs text-red-600 dark:text-red-400">{error}</span>}
+          </div>
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-lg border border-edge">
         <table className="w-full border-collapse text-left">
@@ -164,23 +374,32 @@ function WorkBlockCard({ block, canEdit }: { block: WorkBlockData; canEdit: bool
   );
 }
 
-/** The "+ Add work block" CTA and the label form it opens into. Sits after the last block (or on
- *  its own when there are none yet), so the next block always starts from the bottom of the list. */
-function AddWorkBlock({ projectId, hasBlocks }: { projectId: string; hasBlocks: boolean }) {
+/** The "+ Add work block" CTA and the form it opens into — label, what it's linked to, and
+ *  whether it's an escalation. Sits after the last block (or on its own when there are none yet),
+ *  so the next block always starts from the bottom of the list. */
+function AddWorkBlock({
+  projectId,
+  hasBlocks,
+  linkOptions,
+}: {
+  projectId: string;
+  hasBlocks: boolean;
+  linkOptions: WorkBlockLinkOption[];
+}) {
   const router = useRouter();
   const [adding, setAdding] = useState(false);
-  const [labelDraft, setLabelDraft] = useState("");
+  const [draft, setDraft] = useState<BlockDetailsDraft>({ label: "", linkKey: "", isEscalation: false });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function openAdd() {
     setAdding(true);
-    setLabelDraft("");
+    setDraft({ label: "", linkKey: "", isEscalation: false });
     setError(null);
   }
 
   async function handleAdd() {
-    if (!labelDraft.trim()) {
+    if (!draft.label.trim()) {
       setError("Enter a label for this work block");
       return;
     }
@@ -190,7 +409,7 @@ function AddWorkBlock({ projectId, hasBlocks }: { projectId: string; hasBlocks: 
       const res = await fetch(`/api/projects/${projectId}/work-blocks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label: labelDraft.trim() }),
+        body: JSON.stringify({ label: draft.label.trim(), link: linkPayload(draft.linkKey, linkOptions), isEscalation: draft.isEscalation }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -221,46 +440,34 @@ function AddWorkBlock({ projectId, hasBlocks }: { projectId: string; hasBlocks: 
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-edge bg-surface p-4">
-      <label htmlFor="work-block-label" className="text-xs font-medium text-fg-muted">
-        Work block label
-      </label>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <input
-          id="work-block-label"
-          type="text"
-          autoFocus
-          maxLength={120}
-          placeholder="e.g. Extra balcony railing"
-          value={labelDraft}
+    <div className="flex flex-col gap-3 rounded-xl border border-edge bg-surface p-4">
+      <BlockDetailsFields
+        draft={draft}
+        onChange={setDraft}
+        linkOptions={linkOptions}
+        disabled={submitting}
+        onEnter={handleAdd}
+        onEscape={() => setAdding(false)}
+      />
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setAdding(false)}
           disabled={submitting}
-          onChange={(e) => setLabelDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") handleAdd();
-            if (e.key === "Escape") setAdding(false);
-          }}
-          className="h-10 w-full rounded-lg border border-edge bg-bg px-3 text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:opacity-50"
-        />
-        <div className="flex shrink-0 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setAdding(false)}
-            disabled={submitting}
-            className="flex h-10 items-center justify-center rounded-lg border border-edge px-4 text-xs font-medium text-fg-muted transition-colors hover:bg-overlay disabled:opacity-40"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleAdd}
-            disabled={submitting}
-            className="flex h-10 items-center justify-center rounded-lg bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent-2 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {submitting ? <Spinner className="h-3.5 w-3.5" /> : "Add"}
-          </button>
-        </div>
+          className="flex h-10 items-center justify-center rounded-lg border border-edge px-4 text-xs font-medium text-fg-muted transition-colors hover:bg-overlay disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={handleAdd}
+          disabled={submitting}
+          className="flex h-10 items-center justify-center rounded-lg bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent-2 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {submitting ? <Spinner className="h-3.5 w-3.5" /> : "Add"}
+        </button>
+        {error && <span className="text-xs text-red-600 dark:text-red-400">{error}</span>}
       </div>
-      {error && <span className="text-xs text-red-600 dark:text-red-400">{error}</span>}
     </div>
   );
 }
@@ -275,10 +482,13 @@ export function AdditionalWorks({
   projectId,
   blocks,
   canEdit,
+  linkOptions,
 }: {
   projectId: string;
   blocks: WorkBlockData[];
   canEdit: boolean;
+  /** Everything a block can be "Linked to" on this project — see buildWorkBlockLinkOptions. */
+  linkOptions: WorkBlockLinkOption[];
 }) {
   if (blocks.length === 0 && !canEdit) return null;
 
@@ -305,10 +515,10 @@ export function AdditionalWorks({
       )}
 
       {blocks.map((block) => (
-        <WorkBlockCard key={block.id} block={block} canEdit={canEdit} />
+        <WorkBlockCard key={block.id} block={block} canEdit={canEdit} linkOptions={linkOptions} />
       ))}
 
-      {canEdit && <AddWorkBlock projectId={projectId} hasBlocks={blocks.length > 0} />}
+      {canEdit && <AddWorkBlock projectId={projectId} hasBlocks={blocks.length > 0} linkOptions={linkOptions} />}
     </div>
   );
 }
