@@ -1,4 +1,5 @@
 import type { Department, ItemType, StepPhase } from "@prisma/client";
+import { GLASS_PO_STAGE_LABELS, procurementStageLabels } from "@/lib/labels";
 
 export interface StageSpec<T> {
   field: keyof T;
@@ -157,6 +158,127 @@ export function getProjectActiveDepartments(
     }
   }
   return departments;
+}
+
+// ---------------------------------------------------------------------------------------------
+// /projects' "Current step" filter — procurement and glass PO stage options
+// ---------------------------------------------------------------------------------------------
+
+/** The glass PO's own six tracker stages, in order. Wider than GLASS_PO_STAGES above (which stops
+ *  at Order confirmed because 3B owns arrival for the department badges) — for "which stage is
+ *  this glass PO at", Actual arrival and QC checked are stages like any other. */
+const GLASS_PO_FILTER_STAGES = [
+  "requirementCreatedAt",
+  "quoteCreatedAt",
+  "paymentSettledAt",
+  "orderConfirmedAt",
+  "actualArrivalDate",
+  "qcCheckedAt",
+] as const;
+
+export type GlassPOStageFields = Record<(typeof GLASS_PO_FILTER_STAGES)[number], Date | null>;
+
+const PROCUREMENT_FILTER_ITEM_TYPES = ["section", "hardware", "gasket"] as const satisfies readonly ItemType[];
+const ITEM_TYPE_TITLE: Record<ItemType, string> = { section: "Section", hardware: "Hardware", gasket: "Gasket" };
+
+export interface ProcurementStageFilterOption {
+  /** The /projects `currentStep` query value — "<itemType|glass>:<stage field>", kept apart from
+   *  the plain phase-step codes ("1A"…"3E") the same param already carries. */
+  value: string;
+  /** <optgroup> heading the option sits under. */
+  group: string;
+  /** e.g. "Section · Arrived for powder coating" — the option text and the active-filter chip. */
+  label: string;
+}
+
+/** Every procurement item's and the glass PO's stages as extra "Current step" options, in each
+ *  tracker's own order. Labels come from the same lists the trackers themselves display (see
+ *  procurementStageLabels / GLASS_PO_STAGE_LABELS), position for position. */
+export const PROCUREMENT_STAGE_FILTER_OPTIONS: ProcurementStageFilterOption[] = [
+  ...PROCUREMENT_FILTER_ITEM_TYPES.flatMap((itemType) => {
+    const labels = procurementStageLabels(itemType);
+    return PROCUREMENT_STAGES[itemType].map((stage, i) => ({
+      value: `${itemType}:${String(stage.field)}`,
+      group: `${ITEM_TYPE_TITLE[itemType]} procurement`,
+      label: `${ITEM_TYPE_TITLE[itemType]} · ${labels[i]}`,
+    }));
+  }),
+  ...GLASS_PO_FILTER_STAGES.map((field, i) => ({
+    value: `glass:${field}`,
+    group: "Glass PO",
+    label: `Glass PO · ${GLASS_PO_STAGE_LABELS[i]}`,
+  })),
+];
+
+export function procurementStageFilterOption(value: string): ProcurementStageFilterOption | undefined {
+  return PROCUREMENT_STAGE_FILTER_OPTIONS.find((o) => o.value === value);
+}
+
+/** The stage straight after the furthest one that's been filled in — how far the item has
+ *  actually got — or null once its last stage is done. */
+function stageAfterFurthestFilled<T>(record: T, fields: readonly (keyof T)[]): keyof T | null {
+  let furthest = -1;
+  fields.forEach((field, i) => {
+    if (record[field] !== null) furthest = i;
+  });
+  return fields[furthest + 1] ?? null;
+}
+
+/**
+ * True when the project's procurement item (or glass PO) named in `filterValue` has got as far as
+ * that stage — the stage right after the furthest one recorded — so "Section · Arrived for powder
+ * coating" means despatched and not yet at the powder coater.
+ *
+ * Deliberately "furthest progress", not the department badges' "first unfilled stage" (see
+ * getProjectActiveDepartments): an earlier stage left blank — most commonly Requirement cross check,
+ * added after most sections had already moved well past it — would otherwise pin a section that's
+ * physically at the powder coater (or long since QC-checked) to the very start of the list.
+ *
+ * Procurement items only count once the project has reached Phase 2 (they exist from day one for
+ * scheduling, but nobody can act on them before 1D — same gate as the department filter); the glass
+ * PO only once its row exists (Phase 3). An item whose last stage is done matches nothing, and so
+ * does an unrecognized value.
+ */
+export function matchesProcurementStageFilter(
+  filterValue: string,
+  project: {
+    hasReachedPhase2: boolean;
+    procurementItems: ({ itemType: ItemType } & ProcurementItemFields)[];
+    glassPurchaseOrder: GlassPOStageFields | null;
+  }
+): boolean {
+  if (!procurementStageFilterOption(filterValue)) return false;
+  const [kind, field] = filterValue.split(":");
+
+  if (kind === "glass") {
+    const glassPO = project.glassPurchaseOrder;
+    return !!glassPO && stageAfterFurthestFilled(glassPO, GLASS_PO_FILTER_STAGES) === field;
+  }
+
+  if (!project.hasReachedPhase2) return false;
+  const item = project.procurementItems.find((i) => i.itemType === kind);
+  if (!item) return false;
+  const fields = PROCUREMENT_STAGES[item.itemType].map((stage) => stage.field);
+  return stageAfterFurthestFilled<ProcurementItemFields>(item, fields) === field;
+}
+
+/** Who owns one procurement tracker row, looked up by the label the tracker shows ("Payment done"
+ *  → Accounts + Purchase) — same PROCUREMENT_STAGES the department badges read. Empty for a label
+ *  the item type doesn't have. */
+export function procurementStageDepartments(itemType: ItemType, stageLabel: string): Department[] {
+  const stage = PROCUREMENT_STAGES[itemType][procurementStageLabels(itemType).indexOf(stageLabel)];
+  if (!stage) return [];
+  return stage.secondaryDepartment ? [stage.department, stage.secondaryDepartment] : [stage.department];
+}
+
+/** Same, for the glass PO's six rows. Actual arrival and QC checked sit with Purchase, like the
+ *  procurement items' own (GLASS_PO_STAGES stops at Order confirmed — see its comment). */
+export function glassPOStageDepartments(stageLabel: string): Department[] {
+  const index = GLASS_PO_STAGE_LABELS.indexOf(stageLabel);
+  if (index < 0) return [];
+  const stage = GLASS_PO_STAGES[index];
+  if (!stage) return ["purchase"];
+  return stage.secondaryDepartment ? [stage.department, stage.secondaryDepartment] : [stage.department];
 }
 
 export type PhaseProgress = "not_started" | "in_progress" | "completed";

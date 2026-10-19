@@ -7,7 +7,11 @@ import {
   getPhaseProgress,
   matchesPhaseProgressFilter,
   matchesInstallationWindowFilter,
+  matchesProcurementStageFilter,
+  procurementStageDepartments,
+  glassPOStageDepartments,
   PHASE_PROGRESS_FILTER_OPTIONS,
+  PROCUREMENT_STAGE_FILTER_OPTIONS,
   type ProcurementItemFields,
   type GlassPurchaseOrderFields,
 } from "@/lib/project-filters";
@@ -430,5 +434,123 @@ describe("matchesInstallationWindowFilter: /projects' 3C2 planned-window date-ra
     const steps = withInstallWindow("2026-06-10", "2026-06-15");
     expect(matchesInstallationWindowFilter(steps, null, null, new Date("2026-06-10"))).toBe(true);
     expect(matchesInstallationWindowFilter(steps, null, null, new Date("2026-06-09"))).toBe(false);
+  });
+});
+
+describe("PROCUREMENT_STAGE_FILTER_OPTIONS: the extra /projects \"Current step\" options", () => {
+  it("lists every tracker stage in tracker order, labelled the way the trackers show them", () => {
+    const section = PROCUREMENT_STAGE_FILTER_OPTIONS.filter((o) => o.group === "Section procurement");
+    expect(section.map((o) => o.label)).toEqual([
+      "Section · Requirement created",
+      "Section · Requirement cross check with cutting list",
+      "Section · Quote created",
+      "Section · Payment done",
+      "Section · Order confirmed",
+      "Section · Material despatch",
+      "Section · Arrived for powder coating",
+      "Section · Actual arrival",
+      "Section · QC checked",
+    ]);
+    expect(section.find((o) => o.label === "Section · Arrived for powder coating")?.value).toBe(
+      "section:arrivedForPowderCoatingAt"
+    );
+    expect(PROCUREMENT_STAGE_FILTER_OPTIONS.filter((o) => o.group === "Hardware procurement")).toHaveLength(6);
+    expect(PROCUREMENT_STAGE_FILTER_OPTIONS.filter((o) => o.group === "Gasket procurement")).toHaveLength(6);
+    expect(PROCUREMENT_STAGE_FILTER_OPTIONS.filter((o) => o.group === "Glass PO").map((o) => o.label)).toEqual([
+      "Glass PO · Requirement created",
+      "Glass PO · Quote created",
+      "Glass PO · Payment done",
+      "Glass PO · Order confirmed",
+      "Glass PO · Actual arrival",
+      "Glass PO · QC checked",
+    ]);
+  });
+
+  it("never collides with a phase step code", () => {
+    expect(PROCUREMENT_STAGE_FILTER_OPTIONS.every((o) => o.value.includes(":"))).toBe(true);
+  });
+});
+
+describe("matchesProcurementStageFilter", () => {
+  const despatched: ProcurementItemFields = {
+    ...EMPTY_ITEM_FIELDS,
+    requirementCreatedAt: new Date(),
+    requirementCrossCheckAt: new Date(),
+    quoteCreatedAt: new Date(),
+    paymentSettledAt: new Date(),
+    orderConfirmedAt: new Date(),
+    materialDespatchAt: new Date(),
+  };
+  const project = {
+    hasReachedPhase2: true,
+    procurementItems: [
+      { itemType: "section" as const, ...despatched },
+      { itemType: "hardware" as const, ...EMPTY_ITEM_FIELDS, requirementCreatedAt: new Date() },
+      { itemType: "gasket" as const, ...EMPTY_ITEM_FIELDS },
+    ],
+    glassPurchaseOrder: null,
+  };
+
+  it("a blank earlier stage doesn't hold an item back — it's at the stage after the furthest one recorded", () => {
+    // Requirement cross check was added after most sections had moved on, so it's often blank on a
+    // section that's well past it.
+    const skippedCrossCheck = { ...despatched, requirementCrossCheckAt: null };
+    const withGap = { ...project, procurementItems: [{ itemType: "section" as const, ...skippedCrossCheck }] };
+    expect(matchesProcurementStageFilter("section:arrivedForPowderCoatingAt", withGap)).toBe(true);
+    expect(matchesProcurementStageFilter("section:requirementCrossCheckAt", withGap)).toBe(false);
+  });
+
+  it("matches the stage right after the furthest one recorded — despatched but not yet at the powder coater", () => {
+    expect(matchesProcurementStageFilter("section:arrivedForPowderCoatingAt", project)).toBe(true);
+    expect(matchesProcurementStageFilter("section:actualArrivalDate", project)).toBe(false); // a later stage, not the current one
+    expect(matchesProcurementStageFilter("section:materialDespatchAt", project)).toBe(false); // already done
+    expect(matchesProcurementStageFilter("hardware:quoteCreatedAt", project)).toBe(true);
+    expect(matchesProcurementStageFilter("gasket:requirementCreatedAt", project)).toBe(true);
+  });
+
+  it("procurement items don't count before the project reaches Phase 2 — nobody can act on them yet", () => {
+    expect(matchesProcurementStageFilter("gasket:requirementCreatedAt", { ...project, hasReachedPhase2: false })).toBe(false);
+  });
+
+  it("an item with every stage filled matches no stage at all", () => {
+    const allDone = Object.fromEntries(Object.keys(EMPTY_ITEM_FIELDS).map((k) => [k, new Date()])) as unknown as ProcurementItemFields;
+    const doneProject = { ...project, procurementItems: [{ itemType: "gasket" as const, ...allDone }] };
+    expect(PROCUREMENT_STAGE_FILTER_OPTIONS.some((o) => matchesProcurementStageFilter(o.value, doneProject))).toBe(false);
+  });
+
+  it("glass PO stages need the glass PO row (Phase 3), and include arrival and QC", () => {
+    expect(matchesProcurementStageFilter("glass:requirementCreatedAt", project)).toBe(false);
+    const glassPurchaseOrder = {
+      requirementCreatedAt: new Date(),
+      quoteCreatedAt: new Date(),
+      paymentSettledAt: new Date(),
+      orderConfirmedAt: new Date(),
+      actualArrivalDate: null,
+      qcCheckedAt: null,
+    };
+    expect(matchesProcurementStageFilter("glass:actualArrivalDate", { ...project, glassPurchaseOrder })).toBe(true);
+    expect(matchesProcurementStageFilter("glass:qcCheckedAt", { ...project, glassPurchaseOrder })).toBe(false);
+  });
+
+  it("an unrecognized value matches nothing", () => {
+    expect(matchesProcurementStageFilter("section:bogus", project)).toBe(false);
+    expect(matchesProcurementStageFilter("2D1", project)).toBe(false);
+  });
+});
+
+describe("procurementStageDepartments / glassPOStageDepartments — who owns an overdue tracker row", () => {
+  it("looks a procurement row up by the label the tracker shows", () => {
+    expect(procurementStageDepartments("section", "Requirement cross check with cutting list")).toEqual(["design_engineer"]);
+    expect(procurementStageDepartments("section", "Arrived for powder coating")).toEqual(["purchase"]);
+    expect(procurementStageDepartments("hardware", "Payment done")).toEqual(["accounts", "purchase"]);
+    expect(procurementStageDepartments("hardware", "Arrived for powder coating")).toEqual([]); // section only
+  });
+
+  it("covers all six glass PO rows, arrival and QC included", () => {
+    expect(glassPOStageDepartments("Requirement created")).toEqual(["design_engineer"]);
+    expect(glassPOStageDepartments("Payment done")).toEqual(["accounts", "purchase"]);
+    expect(glassPOStageDepartments("Actual arrival")).toEqual(["purchase"]);
+    expect(glassPOStageDepartments("QC checked")).toEqual(["purchase"]);
+    expect(glassPOStageDepartments("Nonsense")).toEqual([]);
   });
 });

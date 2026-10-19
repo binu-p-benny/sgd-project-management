@@ -19,6 +19,10 @@ import {
   getProjectActiveDepartments,
   matchesPhaseProgressFilter,
   matchesInstallationWindowFilter,
+  matchesProcurementStageFilter,
+  procurementStageFilterOption,
+  procurementStageDepartments,
+  glassPOStageDepartments,
   PHASE_PROGRESS_FILTER_OPTIONS,
 } from "@/lib/project-filters";
 import {
@@ -29,7 +33,7 @@ import {
   DEPARTMENT_LABELS,
   BLOCKED_REASON_LABELS,
 } from "@/lib/labels";
-import type { BlockedReason, Department, PaymentStatus } from "@prisma/client";
+import type { BlockedReason, Department, ItemType, PaymentStatus } from "@prisma/client";
 
 const STEP_NAME_BY_CODE = new Map(buildAllStepCodes().map((s) => [s.stepCode, s.stepName]));
 
@@ -115,10 +119,29 @@ function capitalize(s: string): string {
 
 /** One delay reason, worded for this screen — shared by getStatusReasonText (one line per
  *  reason, joined) and nothing else, since every other status kind only ever has one cause. */
-function formatDelayReasonLine(reason: ReturnType<typeof getProjectDelayReasons>[number]): string {
-  if (reason.kind === "step") return `${reason.stepCode} ${reason.stepName} — overdue since ${formatShortDate(reason.plannedEndDate)}`;
-  if (reason.kind === "item") return `${capitalize(reason.itemType)} — ${reason.stageLabel} — overdue since ${formatShortDate(reason.plannedDate)}`;
-  return `Glass PO — ${reason.stageLabel} — overdue since ${formatShortDate(reason.plannedDate)}`;
+function formatDelayReasonLine(
+  reason: ReturnType<typeof getProjectDelayReasons>[number],
+  steps: { stepCode: string; owningDepartment: Department; secondaryDepartment: Department | null }[]
+): string {
+  // Who has to act on it, at the end of the line — the step's own owning (+ secondary)
+  // department, or the department that owns that tracker row (see PROCUREMENT_STAGES).
+  const withDepartments = (line: string, departments: Department[]) =>
+    departments.length ? `${line} — ${departments.map((d) => DEPARTMENT_LABELS[d]).join(" + ")}` : line;
+  if (reason.kind === "step") {
+    const step = steps.find((s) => s.stepCode === reason.stepCode);
+    const departments = step ? [step.owningDepartment, ...(step.secondaryDepartment ? [step.secondaryDepartment] : [])] : [];
+    return withDepartments(`${reason.stepCode} ${reason.stepName} — overdue since ${formatShortDate(reason.plannedEndDate)}`, departments);
+  }
+  if (reason.kind === "item") {
+    return withDepartments(
+      `${capitalize(reason.itemType)} — ${reason.stageLabel} — overdue since ${formatShortDate(reason.plannedDate)}`,
+      procurementStageDepartments(reason.itemType as ItemType, reason.stageLabel)
+    );
+  }
+  return withDepartments(
+    `Glass PO — ${reason.stageLabel} — overdue since ${formatShortDate(reason.plannedDate)}`,
+    glassPOStageDepartments(reason.stageLabel)
+  );
 }
 
 /** The "why", shown under the Status badge — only ever set for the 3 statuses that have a
@@ -134,6 +157,8 @@ function getStatusReasonText(
     stepName: string;
     status: "not_started" | "in_progress" | "blocked" | "completed";
     plannedEndDate: Date | null;
+    owningDepartment: Department;
+    secondaryDepartment: Department | null;
     blockedReason: BlockedReason | null;
     blockedNote: string | null;
     qcPassed: boolean | null;
@@ -154,7 +179,7 @@ function getStatusReasonText(
   if (effectiveStatus === "delayed") {
     const reasons = getProjectDelayReasons(steps, procurementItems, glassPurchaseOrder);
     if (reasons.length === 0) return null;
-    return reasons.map(formatDelayReasonLine).join("\n");
+    return reasons.map((r) => formatDelayReasonLine(r, steps)).join("\n");
   }
   if (effectiveStatus === "qc_failed") {
     const reason = getProjectQcFailureReason(steps, procurementItems, glassPurchaseOrder);
@@ -240,7 +265,8 @@ const ACTIVE_FILTER_LABEL: Record<string, (value: string) => string> = {
   paymentStatus: (v) => `Payment: ${PAYMENT_STATUS_LABELS[v as PaymentStatus] ?? v}`,
   newDays: (v) => `Created in last ${v} days`,
   overdue: () => `Has an overdue step`,
-  currentStep: (v) => `Current step: ${v}${STEP_NAME_BY_CODE.has(v) ? ` · ${STEP_NAME_BY_CODE.get(v)}` : ""}`,
+  currentStep: (v) =>
+    `Current step: ${procurementStageFilterOption(v)?.label ?? `${v}${STEP_NAME_BY_CODE.has(v) ? ` · ${STEP_NAME_BY_CODE.get(v)}` : ""}`}`,
   installFrom: (v) => `Installing from ${formatShortDate(new Date(v))}`,
   installTo: (v) => `Installing until ${formatShortDate(new Date(v))}`,
   q: (v) => `Search: "${v}"`,
@@ -443,7 +469,20 @@ export default async function ProjectsPage({
             : p.statusBlockedStepPhase !== null && p.statusBlockedStepPhase !== "phase_1"))
     )
     .filter((p) => !overdueOnly || p.hasOverdue)
-    .filter((p) => !currentStepFilter || p.currentStep?.stepCode === currentStepFilter)
+    // Either a phase step code ("2D1") — the project's own earliest open step — or a procurement /
+    // glass PO stage ("section:arrivedForPowderCoatingAt") — where that item's tracker is at, which
+    // runs in parallel to the phase steps (see matchesProcurementStageFilter).
+    .filter(
+      (p) =>
+        !currentStepFilter ||
+        (procurementStageFilterOption(currentStepFilter)
+          ? matchesProcurementStageFilter(currentStepFilter, {
+              hasReachedPhase2: p.currentPhase !== "phase_1",
+              procurementItems: p.procurementItems,
+              glassPurchaseOrder: p.glassPurchaseOrder,
+            })
+          : p.currentStep?.stepCode === currentStepFilter)
+    )
     .filter((p) => !department || p.activeDepartments.has(department))
     .filter(
       (p) => !(installFrom || installTo) || matchesInstallationWindowFilter(p.phaseSteps, p.installationForecast, installFrom, installTo)

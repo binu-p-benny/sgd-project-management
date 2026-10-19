@@ -4,9 +4,16 @@ import { useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { OVERALL_STATUS_LABELS, DEPARTMENT_LABELS } from "@/lib/labels";
 import { buildAllStepCodes } from "@/lib/step-template";
-import { PHASE_PROGRESS_FILTER_OPTIONS } from "@/lib/project-filters";
+import { PHASE_PROGRESS_FILTER_OPTIONS, PROCUREMENT_STAGE_FILTER_OPTIONS, type ProcurementStageFilterOption } from "@/lib/project-filters";
 
 const STEP_OPTIONS = buildAllStepCodes();
+// The procurement / glass PO stages, one <optgroup> per tracker, in tracker order.
+const STAGE_OPTION_GROUPS = [
+  ...PROCUREMENT_STAGE_FILTER_OPTIONS.reduce((groups, option) => {
+    groups.set(option.group, [...(groups.get(option.group) ?? []), option]);
+    return groups;
+  }, new Map<string, ProcurementStageFilterOption[]>()),
+];
 const SEARCH_DEBOUNCE_MS = 300;
 
 export function ProjectFilters() {
@@ -170,10 +177,21 @@ export function ProjectFilters() {
           onChange={(e) => setParam("currentStep", e.target.value)}
         >
           <option value="">All current steps</option>
-          {STEP_OPTIONS.map(({ stepCode, stepName }) => (
-            <option key={stepCode} value={stepCode}>
-              {stepCode} · {stepName}
-            </option>
+          <optgroup label="Phase steps">
+            {STEP_OPTIONS.map(({ stepCode, stepName }) => (
+              <option key={stepCode} value={stepCode}>
+                {stepCode} · {stepName}
+              </option>
+            ))}
+          </optgroup>
+          {STAGE_OPTION_GROUPS.map(([group, options]) => (
+            <optgroup key={group} label={group}>
+              {options.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </div>
