@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { getSession, isAdminEditor, hasOwnerAccess } from "@/lib/auth";
 import { SkipPhaseButton } from "@/components/projects/SkipPhaseButton";
 import { ProcurementTracker } from "@/components/procurement/ProcurementTracker";
+import { toPurchaseDetailData } from "@/lib/purchase-details";
+import { PURCHASE_DETAILS_ORDER } from "@/lib/purchase-details-server";
 import { GlassTracker, type GlassStageData } from "@/components/glass/GlassTracker";
 import { SiteQCTracker } from "@/components/projects/SiteQCTracker";
 import { PaymentEditor } from "@/components/projects/PaymentEditor";
@@ -306,8 +308,18 @@ export default async function ProjectDetailPage({
         orderBy: [{ createdAt: "asc" }, { stepCode: "asc" }],
         include: { actionItems: { orderBy: { createdAt: "asc" } } },
       },
-      procurementItems: { include: { actionItems: { orderBy: { createdAt: "asc" } } } },
-      glassPurchaseOrder: { include: { actionItems: { orderBy: { createdAt: "asc" } } } },
+      procurementItems: {
+        include: {
+          actionItems: { orderBy: { createdAt: "asc" } },
+          purchaseDetails: { orderBy: PURCHASE_DETAILS_ORDER },
+        },
+      },
+      glassPurchaseOrder: {
+        include: {
+          actionItems: { orderBy: { createdAt: "asc" } },
+          purchaseDetails: { orderBy: PURCHASE_DETAILS_ORDER },
+        },
+      },
       paymentSchedule: true,
     },
   });
@@ -918,6 +930,13 @@ export default async function ProjectDetailPage({
             paymentGated: stage.paymentGated,
             qcPassed: stage.qcPassed,
             reviewed: reviewedTaskIds.has(`procurement_stage:${item.id}:${stage.dateField}`),
+            purchase:
+              stage.id === "order"
+                ? {
+                    label: `${item.itemType.charAt(0).toUpperCase()}${item.itemType.slice(1)}`,
+                    items: item.purchaseDetails.map(toPurchaseDetailData),
+                  }
+                : undefined,
           }));
 
           return {
@@ -1089,6 +1108,10 @@ export default async function ProjectDetailPage({
         plannedDate: stage.plannedDate?.toISOString() ?? null,
         overrun: isProcurementStageOverrun(stage.plannedDate, stage.actualDate),
         reviewed: reviewedTaskIds.has(`glass_po_stage:${glassPO.id}:${stage.dateField}`),
+        purchase:
+          stage.id === "order"
+            ? { label: "Glass PO", items: glassPO.purchaseDetails.map(toPurchaseDetailData) }
+            : undefined,
       }))}
       actionItems={glassPO.actionItems.map((a) => ({
         id: a.id,

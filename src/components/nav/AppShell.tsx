@@ -90,6 +90,13 @@ const PERFORMANCE_ICON = (
   </svg>
 );
 
+const PURCHASE_DETAILS_ICON = (
+  <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} className="h-full w-full stroke-current">
+    <path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2v-17Z" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M9.5 8.5h5M9.5 12.5h5" strokeLinecap="round" />
+  </svg>
+);
+
 const LOGOUT_ICON = (
   <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} className="h-full w-full stroke-current">
     <path d="M9 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3" strokeLinecap="round" strokeLinejoin="round" />
@@ -153,6 +160,11 @@ function navItemsFor(department: Department): NavItem[] {
       { href: "/common-tasks", label: "Common Tasks", icon: COMMON_TASKS_ICON },
       { href: "/admin", label: "Admin", icon: ADMIN_ICON }
     );
+  }
+
+  // Same audience as canManagePurchaseDetails, which the page itself gates on.
+  if (isAdmin || department === "purchase") {
+    items.push({ href: "/purchase-details", label: "Purchase Details", icon: PURCHASE_DETAILS_ICON });
   }
 
   // Department scoring / bonus is the owner's alone — HR & Admin would be grading themselves

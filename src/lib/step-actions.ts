@@ -703,7 +703,7 @@ const STEP_PROJECT_OUTPUTS: Record<
   // directly, since a bare field-clear can't cascade the way deleting the parent row would.
   "3A": {
     fields: {},
-    label: "the glass PO tracker's dates, notes and action plan",
+    label: "the glass PO tracker's dates, notes, purchase details and action plan",
     needsConsent: true,
     glassPurchaseOrderFields: {
       requirementCreatedAt: null,
@@ -1586,6 +1586,14 @@ export async function revertStep(
   // `cascaded` already had its own outputs cleared inside cascadeRevertLaterSteps — this only
   // needs to cover the revert target itself and whatever procurementReset separately reset.
   await clearProjectOutputs(projectId, [plan.step.stepCode, ...(plan.procurementReset?.stepCodes ?? [])]);
+
+  // The glass PO's purchase details go only here, on a revert someone confirmed — not inside
+  // clearProjectOutputs, which also runs when un-checking a QC box walks 3A back on its own (see
+  // cascadeRevertLaterSteps). Dates are quick to re-enter; a record of what was bought and for
+  // how much shouldn't vanish as a side effect nobody was asked about.
+  if ([plan.step.stepCode, ...plan.cascade.map((s) => s.stepCode)].includes("3A")) {
+    await prisma.purchaseDetail.deleteMany({ where: { glassPurchaseOrder: { projectId } } });
+  }
 
   // Neither 3A nor 3B is derived in the DERIVED_STEP_CODES sense (see syncGlassPOStepStatus for
   // why), so when either is the direct target the block above just gave it a plain manual-step

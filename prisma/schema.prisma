@@ -522,6 +522,7 @@ model ProcurementItem {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   actionItems      ProcurementActionItem[]
+  purchaseDetails  PurchaseDetail[]
   followUps        FollowUpTask[]
   linkedWorkBlocks WorkBlock[]
 
@@ -621,6 +622,7 @@ model GlassPurchaseOrder {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   actionItems      GlassActionItem[]
+  purchaseDetails  PurchaseDetail[]
   followUps        FollowUpTask[]
   linkedWorkBlocks WorkBlock[]
 
@@ -653,6 +655,31 @@ model GlassActionItem {
 
   @@index([glassPurchaseOrderId])
   @@map("glass_action_items")
+}
+
+/// One thing bought against an "Order confirmed" stage — what Purchase actually ordered, recorded
+/// while (or after) that stage is marked complete. Any number per order. Hangs off exactly one of
+/// a procurement item (section/hardware/gasket) or the project's glass PO — enforced by a CHECK
+/// constraint in the migration, since Prisma can't express "one of these two".
+model PurchaseDetail {
+  id                   String              @id @default(cuid())
+  procurementItemId    String?             @map("procurement_item_id")
+  procurementItem      ProcurementItem?    @relation(fields: [procurementItemId], references: [id], onDelete: Cascade)
+  glassPurchaseOrderId String?             @map("glass_purchase_order_id")
+  glassPurchaseOrder   GlassPurchaseOrder? @relation(fields: [glassPurchaseOrderId], references: [id], onDelete: Cascade)
+
+  brand           String
+  // The vendor's proforma invoice (PI) number, as printed on it — free text, formats vary by vendor.
+  proformaInvoice String   @map("proforma_invoice")
+  purchaseDate    DateTime @map("purchase_date") @db.Timestamptz(3)
+  amount          Decimal  @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([procurementItemId])
+  @@index([glassPurchaseOrderId])
+  @@map("purchase_details")
 }
 
 // The "Payment schedule" modal on the project page — Token + 5 percentage-of-final-cost

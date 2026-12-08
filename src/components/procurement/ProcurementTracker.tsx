@@ -6,6 +6,8 @@ import { useSyncedDraft } from "@/hooks/useSyncedDraft";
 import { Spinner } from "@/components/ui/Spinner";
 import { isDueToday } from "@/lib/overrun";
 import { DELAY_CATEGORY_LABELS, DEPARTMENT_LABELS, ASSIGNABLE_DEPARTMENTS } from "@/lib/labels";
+import { PurchaseDetailsModal, PurchaseDetailsRow } from "@/components/procurement/PurchaseDetails";
+import type { PurchaseDetailChanges, PurchaseDetailsContext } from "@/lib/purchase-details";
 import type { Department } from "@prisma/client";
 
 // Matches the chart-series-1/2/3 mapping used for these item types elsewhere on the dashboard.
@@ -102,6 +104,9 @@ interface StageData {
   /** Set once the operation manager has reviewed this stage's completion (see task-reviews.ts) —
    *  always false while actualDate is still null. */
   reviewed: boolean;
+  /** Order confirmed only — what was bought against this order. Completing the stage goes through
+   *  the purchase details form first. Omitted on every other row. */
+  purchase?: PurchaseDetailsContext;
 }
 
 interface ActionItemData {
@@ -186,11 +191,12 @@ function StageRow({
   // the very first render.
   const [dateDraft, setDateDraft] = useSyncedDraft(stage.actualDate, toDateInputValue);
   const [noteDraft, setNoteDraft] = useSyncedDraft(stage.note, (v) => v ?? "");
-  const [saving, setSaving] = useState<"date" | "note" | null>(null);
+  const [saving, setSaving] = useState<"date" | "note" | "purchase" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [plannedDraft, setPlannedDraft] = useSyncedDraft(stage.plannedDate, toDateInputValue);
   const [savingPlanned, setSavingPlanned] = useState(false);
   const [plannedError, setPlannedError] = useState<string | null>(null);
+  const [purchaseModal, setPurchaseModal] = useState<"complete" | "manage" | null>(null);
 
   // Editing an already-done row's date to a *different*, non-empty value is a correction, not
   // a live edit — it un-does the "Done" badge and brings back the completion button(s), same
@@ -228,7 +234,7 @@ function StageRow({
   // so this only ever fires for the one day it's neither overdue nor "not due yet".
   const isDueTodayStage = !isDone && !stage.overrun && isDueToday(stage.plannedDate);
 
-  async function patch(body: Record<string, unknown>, field: "date" | "note") {
+  async function patch(body: Record<string, unknown>, field: "date" | "note" | "purchase"): Promise<boolean> {
     setSaving(field);
     setError(null);
     try {
@@ -241,13 +247,15 @@ function StageRow({
         const data = await res.json().catch(() => ({}));
         setError(typeof data.error === "string" ? data.error : "Update failed");
         setSaving(null);
-        return;
+        return false;
       }
       onSaved();
       setSaving(null);
+      return true;
     } catch {
       setError("Could not reach the server");
       setSaving(null);
+      return false;
     }
   }
 
@@ -286,9 +294,47 @@ function StageRow({
   // blur having already saved it — needed now that a note can be mandatory (a correction, or
   // a QC fail) right at the moment this button is clicked.
   function handleMarkComplete() {
+    // A fresh order confirmation stops off at the purchase details form, which finishes the job —
+    // see handlePurchaseConfirm. A correction to the date of one that's already confirmed doesn't.
+    if (stage.purchase && !isDone) {
+      openPurchaseModal("complete");
+      return;
+    }
     const value = dateDraft || toDateInputValue(new Date().toISOString());
     setDateDraft(value);
     patch({ [stage.dateField]: new Date(value).toISOString(), [stage.noteField]: noteDraft.trim() || null }, "date");
+  }
+
+  function openPurchaseModal(mode: "complete" | "manage") {
+    setError(null);
+    setPurchaseModal(mode);
+  }
+
+  // One request for both halves in "complete" mode, so the order can't end up confirmed with its
+  // purchase details lost, or the other way round.
+  async function handlePurchaseConfirm(changes: PurchaseDetailChanges | null) {
+    if (purchaseModal === "manage" && !changes) {
+      setPurchaseModal(null);
+      return;
+    }
+    const saved = await patch(
+      {
+        ...(purchaseModal === "complete"
+          ? {
+              [stage.dateField]: new Date(effectiveActualDate).toISOString(),
+              [stage.noteField]: noteDraft.trim() || null,
+            }
+          : {}),
+        ...(changes ? { purchaseDetails: changes } : {}),
+      },
+      "purchase"
+    );
+    if (saved) setPurchaseModal(null);
+  }
+
+  function handlePurchaseCancel() {
+    setError(null);
+    setPurchaseModal(null);
   }
 
   // QC's two outcomes stamp the date and record pass/fail in the same request — there's no
@@ -324,7 +370,7 @@ function StageRow({
     }
   }
 
-  return (
+  const row = (
     <tr className={`border-t border-edge ${isSavedLate ? "bg-rose-500/10 dark:bg-rose-500/[0.08]" : ""}`}>
       <td className="whitespace-nowrap px-3 py-2.5">
         <div className="flex items-center gap-2">
@@ -535,6 +581,30 @@ function StageRow({
         </td>
       )}
     </tr>
+  );
+
+  if (!stage.purchase) return row;
+  return (
+    <>
+      {row}
+      <PurchaseDetailsRow
+        purchase={stage.purchase}
+        canManage={editable && !blockedByPreviousStage}
+        colSpan={5}
+        onManage={() => openPurchaseModal("manage")}
+      />
+      {purchaseModal && (
+        <PurchaseDetailsModal
+          purchase={stage.purchase}
+          mode={purchaseModal}
+          defaultDate={effectiveActualDate}
+          submitting={saving === "purchase"}
+          error={error}
+          onCancel={handlePurchaseCancel}
+          onConfirm={handlePurchaseConfirm}
+        />
+      )}
+    </>
   );
 }
 

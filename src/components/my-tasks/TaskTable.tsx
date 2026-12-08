@@ -8,7 +8,10 @@ import type { UnifiedTask } from "@/lib/unified-tasks";
 import { taskGroupTab, type TaskGroupTab } from "@/lib/task-tabs";
 import { isDueToday } from "@/lib/overrun";
 import { Spinner } from "@/components/ui/Spinner";
+import { PurchaseDetailsModal } from "@/components/procurement/PurchaseDetails";
+import type { PurchaseDetailChanges } from "@/lib/purchase-details";
 import { EscalationBadge } from "@/components/ui/EscalationBadge";
+import { ProjectBlockedBadge } from "@/components/ui/ProjectBlockedBadge";
 import {
   BLOCKED_REASON_LABELS,
   BLOCKED_REASON_OPTIONS,
@@ -106,6 +109,7 @@ function taskSearchText(task: UnifiedTask): string {
   return [
     task.project.name,
     task.project.client.name,
+    task.projectBlockedLabel,
     task.taskLabel,
     task.subTaskLabel,
     task.stepCode,
@@ -186,6 +190,8 @@ const ROW_LEAVE_MS = 300;
 function useTaskActions(task: UnifiedTask) {
   const router = useRouter();
   const [panel, setPanel] = useState<Panel>("none");
+  // "Order confirmed" rows only — the purchase details form that completing one goes through.
+  const [purchaseOpen, setPurchaseOpen] = useState(false);
   const [actualDate, setActualDate] = useState(toDateInputValue(task.actualDate));
   const [note, setNote] = useState("");
   const [blockedReason, setBlockedReason] = useState("");
@@ -493,12 +499,36 @@ function useTaskActions(task: UnifiedTask) {
       setError("This is late — add a note explaining why before submitting");
       return;
     }
+    if (task.purchase) {
+      setError(null);
+      setPurchaseOpen(true);
+      return;
+    }
     const body: Record<string, unknown> = {
       [task.dateField!]: new Date(actualDate).toISOString(),
       ...(task.noteField ? { [task.noteField]: note || undefined } : {}),
       ...(task.isPassFail ? { qcPassed: passed ?? true } : {}),
     };
     patch(simpleStageEndpoint(task), body, { removesRow: passed !== false });
+  }
+
+  // The rest of completing an "Order confirmed" row, once its purchase details form is submitted —
+  // both go in one request, so neither can be saved without the other.
+  async function confirmPurchase(changes: PurchaseDetailChanges | null) {
+    const saved = await patch(
+      simpleStageEndpoint(task),
+      {
+        [task.dateField!]: new Date(actualDate).toISOString(),
+        ...(task.noteField ? { [task.noteField]: note || undefined } : {}),
+        ...(changes ? { purchaseDetails: changes } : {}),
+      },
+      { removesRow: true }
+    );
+    if (saved) setPurchaseOpen(false);
+  }
+  function cancelPurchase() {
+    setError(null);
+    setPurchaseOpen(false);
   }
 
   // kind === "website_review" only — a plain Yes/No answer, not a Pass/Fail: unlike
@@ -669,6 +699,9 @@ function useTaskActions(task: UnifiedTask) {
     blockedByMissingDelayCategory,
     blockedByMissingLateReason,
     completeSimple,
+    purchaseOpen,
+    confirmPurchase,
+    cancelPurchase,
     answerWebsiteReview,
     startStep,
     resumeStep,
@@ -1256,6 +1289,9 @@ function TaskRow({ task, isAdmin }: { task: UnifiedTask; isAdmin: boolean }) {
             <span className="text-sm font-medium text-fg">{task.project.name}</span>
           )}
           <div className="text-xs text-fg-muted">{task.project.client.name}</div>
+          <div>
+            <ProjectBlockedBadge label={task.projectBlockedLabel} />
+          </div>
         </td>
         <td className="px-3 py-2.5">
           {s.isWorkTask && s.editingMeta ? (
@@ -1326,6 +1362,18 @@ function TaskRow({ task, isAdmin }: { task: UnifiedTask; isAdmin: boolean }) {
           </td>
         </tr>
       )}
+
+      {s.purchaseOpen && task.purchase && (
+        <PurchaseDetailsModal
+          purchase={task.purchase}
+          mode="complete"
+          defaultDate={s.actualDate}
+          submitting={s.submitting}
+          error={s.error}
+          onCancel={s.cancelPurchase}
+          onConfirm={s.confirmPurchase}
+        />
+      )}
     </>
   );
 }
@@ -1378,6 +1426,9 @@ function TaskAccordionItem({ task, isAdmin }: { task: UnifiedTask; isAdmin: bool
           <div className="truncate text-sm font-medium text-fg">{task.project.name}</div>
           <div className="truncate text-xs text-fg-muted">
             {task.project.client.name} · {formatPhase(task.phase)}
+          </div>
+          <div>
+            <ProjectBlockedBadge label={task.projectBlockedLabel} />
           </div>
           <div className="text-sm text-fg">
             {taskLabelWithDateSuffix(task)}
@@ -1470,6 +1521,17 @@ function TaskAccordionItem({ task, isAdmin }: { task: UnifiedTask; isAdmin: bool
             </div>
           )}
         </div>
+      )}
+      {s.purchaseOpen && task.purchase && (
+        <PurchaseDetailsModal
+          purchase={task.purchase}
+          mode="complete"
+          defaultDate={s.actualDate}
+          submitting={s.submitting}
+          error={s.error}
+          onCancel={s.cancelPurchase}
+          onConfirm={s.confirmPurchase}
+        />
       )}
     </div>
   );

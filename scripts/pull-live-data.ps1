@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Dumps Neon, recreates the local database from that dump, then applies any migrations the
-  live database is behind on. Nothing is written to Neon at any point — this only reads from it.
+  live database is behind on. Nothing is written to Neon at any point - this only reads from it.
 
   The local database is DROPPED and recreated, so everything currently in it is lost. A dump of
   it is taken first (local-before-pull-<timestamp>.dump) so you can put it back if needed.
@@ -66,11 +66,11 @@ psql $adminUrl -v ON_ERROR_STOP=1 -c "CREATE DATABASE `"$dbName`";" | Out-Null
 Write-Output "[4/5] Restoring live data into $dbName ..."
 pg_restore --no-owner --no-privileges -d $localUrl $liveDump
 # pg_restore exits non-zero on benign notices (e.g. extensions it may not recreate), so report
-# rather than abort — step 5 and the row counts below are the real check that it worked.
-if ($LASTEXITCODE -ne 0) { Write-Warning "pg_restore reported warnings — check the output above." }
+# rather than abort - step 5 and the row counts below are the real check that it worked.
+if ($LASTEXITCODE -ne 0) { Write-Warning "pg_restore reported warnings - check the output above." }
 
 Write-Output "[5/5] Applying any migrations the live database was behind on ..."
 npx prisma migrate deploy
 
 Write-Output "`nDone. Local backup kept at $localBackup, live dump at $liveDump."
-Write-Output "Note: your logins are now the live users — the demo accounts are gone."
+Write-Output "Note: your logins are now the live users - the demo accounts are gone."

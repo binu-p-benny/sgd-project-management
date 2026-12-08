@@ -1,6 +1,6 @@
 import type { BlockedReason, Department, StepStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { isStepOverrun, isProcurementStageOverrun, isContractorSelectionOverdue } from "@/lib/overrun";
+import { getProjectBlockedStep, isStepOverrun, isProcurementStageOverrun, isContractorSelectionOverdue } from "@/lib/overrun";
 import {
   computePhase2PlanAnchor,
   computeAllProcurementPlannedDates,
@@ -19,6 +19,8 @@ import {
 } from "@/lib/step-actions";
 import { checkDependencyGate } from "@/lib/dependency-gate";
 import { RECURRENCE_LABELS } from "@/lib/labels";
+import { toPurchaseDetailData, type PurchaseDetailsContext } from "@/lib/purchase-details";
+import { PURCHASE_DETAILS_ORDER } from "@/lib/purchase-details-server";
 
 export type TaskKind =
   | "phase_step"
@@ -89,6 +91,10 @@ const STAGE_NOTE_FIELD: Record<string, string> = {
   qcCheckedAt: "qcNote",
 };
 
+/** How a blocked project reads, same wording as /projects' own badge: a hard stop in Phase 1, a
+ *  temporary one after it. */
+export type ProjectBlockedLabel = "Blocked" | "Temporarily blocked";
+
 export interface UnifiedTask {
   id: string;
   kind: TaskKind;
@@ -103,6 +109,9 @@ export interface UnifiedTask {
   // (id/name/client all still make sense there, a Service has its own client the same way a
   // Project does; TaskTable branches on kind to link to /services/ instead of /projects/).
   project: { id: string; name: string; client: { name: string } };
+  // Set when the task's project is blocked, even if this particular task isn't — filled in for a
+  // whole list at once by withProjectBlockedLabels. Absent otherwise.
+  projectBlockedLabel?: ProjectBlockedLabel;
   department: Department;
   secondaryDepartment: Department | null;
   status: StepStatus;
@@ -119,6 +128,9 @@ export interface UnifiedTask {
   // kind === "work_task" only — its Additional works block is flagged as an escalation (see
   // WorkBlock.isEscalation); the task tables show an "Escalation" badge for it. Absent elsewhere.
   isEscalation?: boolean;
+  // An "Order confirmed" procurement_stage/glass_po_stage row only — completing it offers the
+  // purchase details form first (see TaskTable's completeSimple). Absent everywhere else.
+  purchase?: PurchaseDetailsContext;
   // Enough for the client to PATCH the right endpoint with the right body — see /my-tasks'
   // TaskTable, which branches on `kind` to decide which of these fields it actually needs.
   refId: string;
@@ -155,6 +167,29 @@ export interface UnifiedTask {
   completedByDepartment: Department | null;
 }
 
+/** Flags every task belonging to a currently blocked project (see projectBlockedLabel). A project
+ *  somehow blocked with no blocked step to point at gets the harder wording, same as dashboard.ts.
+ *  Service and common tasks have no project, so they never match. */
+export async function withProjectBlockedLabels(tasks: UnifiedTask[]): Promise<UnifiedTask[]> {
+  const ids = [...new Set(tasks.filter((t) => t.phase !== "service" && t.project.id).map((t) => t.project.id))];
+  if (ids.length === 0) return tasks;
+
+  const blocked = await prisma.project.findMany({
+    where: { id: { in: ids }, overallStatus: "blocked" },
+    select: { id: true, phaseSteps: { select: { stepCode: true, status: true, phase: true } } },
+  });
+  const labels = new Map<string, ProjectBlockedLabel>(
+    blocked.map((p) => {
+      const step = getProjectBlockedStep(p.phaseSteps);
+      return [p.id, step && step.phase !== "phase_1" ? "Temporarily blocked" : "Blocked"];
+    })
+  );
+  return tasks.map((t) => {
+    const label = labels.get(t.project.id);
+    return label ? { ...t, projectBlockedLabel: label } : t;
+  });
+}
+
 /** Builds one procurement-stage or glass-PO-stage task row — same shape either way, just a
  *  different id prefix/refId source, so both call sites below share this instead of repeating
  *  the same object literal. */
@@ -167,9 +202,14 @@ function buildStageTask(args: {
   plannedDate: Date | null;
   actualDate: null; // always null — only ever built for the *next unfilled* stage
   project: { id: string; name: string; client: { name: string } };
+  /** The order's already-recorded purchase details — only used when `stage` is Order confirmed. */
+  purchaseDetails: Parameters<typeof toPurchaseDetailData>[0][];
 }): UnifiedTask {
   const fieldName = String(args.stage.field);
   return {
+    ...(fieldName === "orderConfirmedAt"
+      ? { purchase: { label: args.itemLabel, items: args.purchaseDetails.map(toPurchaseDetailData) } }
+      : {}),
     id: `${args.kind}:${args.refId}:${fieldName}`,
     kind: args.kind,
     phase: args.phase,
@@ -443,7 +483,7 @@ async function buildFutureStepTasks(department: Department | null): Promise<Unif
  * dates are usually computed for the whole roadmap up front, at project creation.
  */
 export async function getFutureWorkTasks(department: Department | null): Promise<UnifiedTask[]> {
-  const tasks = await buildFutureStepTasks(department);
+  const tasks = await withProjectBlockedLabels(await buildFutureStepTasks(department));
   return tasks.sort((a, b) => {
     if (a.plannedDate === null && b.plannedDate === null) return 0;
     if (a.plannedDate === null) return 1;
@@ -523,7 +563,10 @@ async function buildProcurementStageTasks(department: Department | null): Promis
     where: {
       project: { currentPhase: { not: "phase_1" } }, // day-one rows exist before anyone can act on them — see getProjectActiveDepartments
     },
-    include: { project: { select: { id: true, name: true, client: { select: { name: true } }, phaseSteps: { where: { stepCode: "1D" }, select: { plannedEndDate: true, actualEndDate: true, delayCategory: true } } } } },
+    include: {
+      project: { select: { id: true, name: true, client: { select: { name: true } }, phaseSteps: { where: { stepCode: "1D" }, select: { plannedEndDate: true, actualEndDate: true, delayCategory: true } } } },
+      purchaseDetails: { orderBy: PURCHASE_DETAILS_ORDER },
+    },
   });
 
   const itemsByProject = new Map<string, typeof items>();
@@ -573,6 +616,7 @@ async function buildProcurementStageTasks(department: Department | null): Promis
             plannedDate: plannedByField[String(stage.field)] ?? null,
             actualDate: null,
             project,
+            purchaseDetails: item.purchaseDetails,
           })
         );
       } else if (item.qcPassed === false && !item.actionPlanAt && item.qcCheckedAt) {
@@ -610,7 +654,10 @@ export const GLASS_PO_FULL_STAGES: StageSpec<Record<string, unknown>>[] = [
 
 async function buildGlassPOStageTasks(department: Department | null): Promise<UnifiedTask[]> {
   const rows = await prisma.glassPurchaseOrder.findMany({
-    include: { project: { select: { id: true, name: true, client: { select: { name: true } } } } },
+    include: {
+      project: { select: { id: true, name: true, client: { select: { name: true } } } },
+      purchaseDetails: { orderBy: PURCHASE_DETAILS_ORDER },
+    },
   });
 
   const tasks: UnifiedTask[] = [];
@@ -638,6 +685,7 @@ async function buildGlassPOStageTasks(department: Department | null): Promise<Un
           plannedDate: plannedByField[String(stage.field)] ?? null,
           actualDate: null,
           project,
+          purchaseDetails: po.purchaseDetails,
         })
       );
     } else if (po.qcPassed === false && !po.actionPlanAt && po.qcCheckedAt) {
@@ -1244,7 +1292,7 @@ export async function getUnifiedMyTasks(department: Department | null): Promise<
       buildCustomerReviewTasks(department),
     ]);
 
-  const all = [
+  const all = await withProjectBlockedLabels([
     ...phaseSteps,
     ...plannedDateEdits,
     ...procurementStages,
@@ -1255,7 +1303,7 @@ export async function getUnifiedMyTasks(department: Department | null): Promise<
     ...followUps,
     ...commonTasks,
     ...customerReviews,
-  ];
+  ]);
   return all.sort((a, b) => {
     const aIsPlannedDateEdit = a.kind === "planned_date_edit";
     const bIsPlannedDateEdit = b.kind === "planned_date_edit";
