@@ -114,3 +114,8 @@ export function isAdminEditor(session: SessionPayload): boolean {
     session.department === "project_engineer"
   );
 }
+
+/** Who can open /purchase-details — the same people the order routes let record them. */
+export function canManagePurchaseDetails(session: SessionPayload): boolean {
+  return isAdminEditor(session) || session.department === "purchase";
+}

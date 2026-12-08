@@ -6,6 +6,11 @@ import { syncDerivedStepStatus } from "@/lib/step-actions";
 import { computeExpectedArrivalDate } from "@/lib/procurement";
 import { rescheduleProjectDates } from "@/lib/reschedule";
 import { notifyProcurementQcFailed } from "@/lib/notify-events";
+import {
+  applyPurchaseDetailChanges,
+  purchaseDetailChangesSchema,
+  PurchaseDetailGoneError,
+} from "@/lib/purchase-details-server";
 
 const dateOrNull = z
   .string()
@@ -29,6 +34,9 @@ const updateSchema = z.object({
   orderConfirmedAt: dateOrNull,
   orderNote: z.string().nullable().optional(),
   orderPlannedOverride: dateOrNull,
+  // What was bought against this order — Purchase's own, same as the rest of the Order confirmed
+  // row, so it needs no carve-out in the department check below.
+  purchaseDetails: purchaseDetailChangesSchema.optional(),
   // Section only — always null on hardware/gasket rows, but no need to reject writes to them on
   // the wrong item type: nothing else ever reads these fields for hardware/gasket, so the value
   // just sits there unused, same as any other stage no one has an opinion on.
@@ -101,7 +109,21 @@ export async function PATCH(
     return NextResponse.json({ error: "Forbidden — not your department's field" }, { status: 403 });
   }
 
-  const { requirementCreatedAt, qcCheckedAt, qcPassed, ...dateFields } = parsed.data;
+  const { requirementCreatedAt, qcCheckedAt, qcPassed, purchaseDetails, ...dateFields } = parsed.data;
+
+  // Purchase details alone are only a record of what was bought, often filled in long after the
+  // fact — so none of what follows (QC rules, step syncing, rescheduling) may run on their account.
+  if (purchaseDetails && touchedFields.length === 1) {
+    try {
+      await prisma.$transaction((tx) => applyPurchaseDetailChanges(tx, { procurementItemId: id }, purchaseDetails));
+    } catch (error) {
+      if (error instanceof PurchaseDetailGoneError) {
+        return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      throw error;
+    }
+    return NextResponse.json(item);
+  }
 
   // What qcPassed will actually be after this write — clearing qcCheckedAt (reverting the
   // check) always resets it to null, since "not checked" has no result; otherwise it's
@@ -124,30 +146,40 @@ export async function PATCH(
     }
   }
 
-  const updated = await prisma.procurementItem.update({
-    where: { id },
-    data: {
-      ...dateFields,
-      ...(requirementCreatedAt !== undefined
-        ? {
-            requirementCreatedAt,
-            expectedArrivalDate: requirementCreatedAt
-              ? computeExpectedArrivalDate(item.itemType, requirementCreatedAt)
-              : null,
-          }
+  const data = {
+    ...dateFields,
+    ...(requirementCreatedAt !== undefined
+      ? {
+          requirementCreatedAt,
+          expectedArrivalDate: requirementCreatedAt
+            ? computeExpectedArrivalDate(item.itemType, requirementCreatedAt)
+            : null,
+        }
+      : {}),
+    ...(qcCheckedAt !== undefined
+      ? {
+          qcCheckedAt,
+          qcChecked: qcCheckedAt !== null,
+          qcCheckedBy: qcCheckedAt ? session.userId : null,
+          qcPassed: qcCheckedAt === null ? null : qcPassed,
+        }
+      : qcPassed !== undefined
+        ? { qcPassed }
         : {}),
-      ...(qcCheckedAt !== undefined
-        ? {
-            qcCheckedAt,
-            qcChecked: qcCheckedAt !== null,
-            qcCheckedBy: qcCheckedAt ? session.userId : null,
-            qcPassed: qcCheckedAt === null ? null : qcPassed,
-          }
-        : qcPassed !== undefined
-          ? { qcPassed }
-          : {}),
-    },
-  });
+  };
+
+  let updated;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      if (purchaseDetails) await applyPurchaseDetailChanges(tx, { procurementItemId: id }, purchaseDetails);
+      return tx.procurementItem.update({ where: { id }, data });
+    });
+  } catch (error) {
+    if (error instanceof PurchaseDetailGoneError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    throw error;
+  }
 
   // Newly failed only — a later edit that leaves qcPassed false (a corrected note, say) reuses
   // the same qc_checked_at, which notifyProcurementQcFailed dedupes on.

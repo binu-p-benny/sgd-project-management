@@ -4,6 +4,11 @@ import { prisma } from "@/lib/prisma";
 import { getSession, isAdminEditor } from "@/lib/auth";
 import { syncGlassPOStepStatus } from "@/lib/step-actions";
 import { notifyGlassQcFailed } from "@/lib/notify-events";
+import {
+  applyPurchaseDetailChanges,
+  purchaseDetailChangesSchema,
+  PurchaseDetailGoneError,
+} from "@/lib/purchase-details-server";
 
 const dateOrNull = z
   .string()
@@ -28,6 +33,8 @@ const updateSchema = z.object({
   orderConfirmedAt: dateOrNull,
   orderNote: z.string().nullable().optional(),
   orderPlannedDate: dateOrNull,
+  // What was bought against this order — Purchase's own, same rule as /api/procurement-items.
+  purchaseDetails: purchaseDetailChangesSchema.optional(),
   actualArrivalDate: dateOrNull,
   arrivalNote: z.string().nullable().optional(),
   arrivalPlannedDate: dateOrNull,
@@ -76,7 +83,21 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: "Forbidden — not your department's field" }, { status: 403 });
   }
 
-  const { qcCheckedAt, qcPassed, ...otherFields } = parsed.data;
+  const { qcCheckedAt, qcPassed, purchaseDetails, ...otherFields } = parsed.data;
+
+  // Purchase details alone are only a record of what was bought, often filled in long after the
+  // fact — so none of what follows (QC rules, step syncing, rescheduling) may run on their account.
+  if (purchaseDetails && touchedFields.length === 1) {
+    try {
+      await prisma.$transaction((tx) => applyPurchaseDetailChanges(tx, { glassPurchaseOrderId: id }, purchaseDetails));
+    } catch (error) {
+      if (error instanceof PurchaseDetailGoneError) {
+        return NextResponse.json({ error: error.message }, { status: 409 });
+      }
+      throw error;
+    }
+    return NextResponse.json(existing);
+  }
 
   // What qcPassed will actually be after this write — clearing qcCheckedAt (reverting the check)
   // always resets it to null, since "not checked" has no result; otherwise it's whatever this
@@ -99,21 +120,31 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
   }
 
-  const updated = await prisma.glassPurchaseOrder.update({
-    where: { id },
-    data: {
-      ...otherFields,
-      ...(qcCheckedAt !== undefined
-        ? {
-            qcCheckedAt,
-            qcCheckedBy: qcCheckedAt ? session.userId : null,
-            qcPassed: qcCheckedAt === null ? null : qcPassed,
-          }
-        : qcPassed !== undefined
-          ? { qcPassed }
-          : {}),
-    },
-  });
+  const data = {
+    ...otherFields,
+    ...(qcCheckedAt !== undefined
+      ? {
+          qcCheckedAt,
+          qcCheckedBy: qcCheckedAt ? session.userId : null,
+          qcPassed: qcCheckedAt === null ? null : qcPassed,
+        }
+      : qcPassed !== undefined
+        ? { qcPassed }
+        : {}),
+  };
+
+  let updated;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      if (purchaseDetails) await applyPurchaseDetailChanges(tx, { glassPurchaseOrderId: id }, purchaseDetails);
+      return tx.glassPurchaseOrder.update({ where: { id }, data });
+    });
+  } catch (error) {
+    if (error instanceof PurchaseDetailGoneError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    throw error;
+  }
 
   // Same "newly failed, deduped on qc_checked_at" rule as the procurement route's own QC branch.
   if (effectiveQcPassed === false) {

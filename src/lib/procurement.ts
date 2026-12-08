@@ -859,7 +859,9 @@ export const PROCUREMENT_LIFECYCLE = [
     label: "payment records",
     fields: { paymentSettledAt: null, paymentNote: null, paymentDetails: null, paymentPlannedOverride: null },
   },
-  { label: "order confirmations", fields: { orderConfirmedAt: null, orderNote: null, orderPlannedOverride: null } },
+  // Its purchase details go too, but as rows of their own table rather than fields on this one —
+  // see ORDER_STAGE_INDEX below.
+  { label: "order confirmations and purchase details", fields: { orderConfirmedAt: null, orderNote: null, orderPlannedOverride: null } },
   // Section only — always null already for hardware/gasket, so clearing these here on a
   // project-wide reset is a no-op for those two item types.
   {
@@ -905,6 +907,12 @@ export const DERIVED_STEP_STAGE: Record<string, number> = { "2A": 0, "2D1": 6, "
 // explain a failure this same operation is wiping out.
 const ACTION_PLAN_STAGE_INDEX = PROCUREMENT_LIFECYCLE.findIndex((s) => s.label === "action plan");
 
+// Same idea for what was bought: a purchase only means anything against the order it was made
+// for, so discarding that order discards its purchase details with it.
+const ORDER_STAGE_INDEX = PROCUREMENT_LIFECYCLE.findIndex(
+  (s) => s.label === "order confirmations and purchase details"
+);
+
 /** The stage labels a reset from `fromStage` onward would discard. */
 export function describeProcurementReset(fromStage: number): string[] {
   return PROCUREMENT_LIFECYCLE.slice(fromStage).map((s) => s.label);
@@ -926,6 +934,10 @@ export async function clearProcurementFromStage(projectId: string, fromStage: nu
   if (Object.keys(data).length === 0) return;
 
   await prisma.procurementItem.updateMany({ where: { projectId }, data });
+
+  if (fromStage <= ORDER_STAGE_INDEX) {
+    await prisma.purchaseDetail.deleteMany({ where: { procurementItem: { projectId } } });
+  }
 
   if (fromStage <= ACTION_PLAN_STAGE_INDEX) {
     await prisma.procurementActionItem.deleteMany({ where: { procurementItem: { projectId } } });
@@ -951,6 +963,7 @@ export async function resetProcurementItem(itemId: string, newPlanAnchor: Date) 
     data: { ...data, planAnchorOverride: newPlanAnchor },
   });
   await prisma.procurementActionItem.deleteMany({ where: { procurementItemId: itemId } });
+  await prisma.purchaseDetail.deleteMany({ where: { procurementItemId: itemId } });
 }
 
 /**

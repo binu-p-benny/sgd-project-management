@@ -7,6 +7,7 @@ import { taskGroupTab, type TaskGroupTab } from "@/lib/task-tabs";
 import { isDueToday } from "@/lib/overrun";
 import { DEPARTMENT_LABELS } from "@/lib/labels";
 import { EscalationBadge } from "@/components/ui/EscalationBadge";
+import { ProjectBlockedBadge } from "@/components/ui/ProjectBlockedBadge";
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
@@ -122,6 +123,7 @@ function TaskRow({ task }: { task: UnifiedTask }) {
           <span className="rounded-full bg-overlay px-2 py-0.5 text-[10px] font-medium text-fg-muted ring-1 ring-inset ring-edge">
             {DEPARTMENT_LABELS[task.department]}
           </span>
+          <ProjectBlockedBadge label={task.projectBlockedLabel} />
         </div>
         <div className="truncate text-xs text-fg-muted">{task.project.client.name}</div>
         <div className="text-sm text-fg">

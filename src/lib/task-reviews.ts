@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { addWorkingDays } from "@/lib/working-days";
 import { isProcurementStageOverrun } from "@/lib/overrun";
 import { PROCUREMENT_STAGES } from "@/lib/project-filters";
-import { GLASS_PO_FULL_STAGES } from "@/lib/unified-tasks";
+import { GLASS_PO_FULL_STAGES, withProjectBlockedLabels } from "@/lib/unified-tasks";
 import { DERIVED_STEP_CODES } from "@/lib/step-actions";
 import { DEPARTMENT_LABELS } from "@/lib/labels";
 import type { UnifiedTask } from "@/lib/unified-tasks";
@@ -455,7 +455,14 @@ export async function getReviewQueueTasks(): Promise<UnifiedTask[]> {
     followUpReviewTasks(reviewed),
   ]);
 
-  const all = [...phaseSteps, ...procurementStages, ...glassPOStages, ...actionItems, ...serviceItems, ...followUps];
+  const all = await withProjectBlockedLabels([
+    ...phaseSteps,
+    ...procurementStages,
+    ...glassPOStages,
+    ...actionItems,
+    ...serviceItems,
+    ...followUps,
+  ]);
   return all.sort((a, b) => (a.plannedDate ?? "").localeCompare(b.plannedDate ?? ""));
 }
 
