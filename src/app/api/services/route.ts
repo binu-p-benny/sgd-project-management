@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
-import { addWorkingDays } from "@/lib/working-days";
+import { createServiceWithActionPlan } from "@/lib/service-requests";
 import { checkServiceDetailRefs, serviceDetailFieldsSchema } from "@/lib/service-fields";
 
 const createServiceSchema = z
@@ -42,29 +42,16 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: refError }, { status: 400 });
   }
 
-  const service = await prisma.$transaction(async (tx) => {
-    const created = await tx.service.create({
-      data: {
-        title: data.title,
-        clientId: data.clientId,
-        description: data.description || null,
-        attendedById: data.attendedById ?? null,
-        amount: data.amount ?? null,
-        issueTypeId: data.issueTypeId ?? null,
-      },
-    });
-
-    await tx.serviceItem.create({
-      data: {
-        serviceId: created.id,
-        taskLabel: "Action plan",
-        department: "project_engineer",
-        plannedDate: addWorkingDays(created.createdAt, 1),
-      },
-    });
-
-    return created;
-  });
+  const service = await prisma.$transaction((tx) =>
+    createServiceWithActionPlan(tx, {
+      title: data.title,
+      clientId: data.clientId,
+      description: data.description || null,
+      attendedById: data.attendedById ?? null,
+      amount: data.amount ?? null,
+      issueTypeId: data.issueTypeId ?? null,
+    })
+  );
 
   return NextResponse.json(service, { status: 201 });
 }

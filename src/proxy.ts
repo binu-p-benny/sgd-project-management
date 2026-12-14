@@ -9,7 +9,12 @@ const PUBLIC_PATHS = [
   "/portal/login",
   "/api/portal/login",
   "/api/portal/logout",
+  // The public "Raise a service request" form, for clients with no account at all.
+  "/request",
 ];
+
+/** Public API endpoints (see /request); each checks its own input, since anyone can call them. */
+const PUBLIC_API_PREFIX = "/api/public/";
 
 /** Everything under here belongs to the client portal and is gated by the portal cookie alone. */
 const PORTAL_PREFIX = "/portal";
@@ -17,7 +22,7 @@ const PORTAL_PREFIX = "/portal";
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (PUBLIC_PATHS.some((path) => pathname === path)) {
+  if (PUBLIC_PATHS.some((path) => pathname === path) || pathname.startsWith(PUBLIC_API_PREFIX)) {
     return NextResponse.next();
   }
 

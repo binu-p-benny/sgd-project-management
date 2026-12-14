@@ -97,6 +97,13 @@ const PURCHASE_DETAILS_ICON = (
   </svg>
 );
 
+const SERVICE_REQUESTS_ICON = (
+  <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} className="h-full w-full stroke-current">
+    <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v8a1.5 1.5 0 0 1-1.5 1.5H10l-4 3.5V16H5.5A1.5 1.5 0 0 1 4 14.5v-8Z" strokeLinejoin="round" />
+    <path d="M8.5 9.5h7M8.5 12.5h4" strokeLinecap="round" />
+  </svg>
+);
+
 const LOGOUT_ICON = (
   <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} className="h-full w-full stroke-current">
     <path d="M9 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3" strokeLinecap="round" strokeLinejoin="round" />
@@ -157,6 +164,7 @@ function navItemsFor(department: Department): NavItem[] {
       { href: "/contractors", label: "Contractors", icon: CONTRACTORS_ICON },
       { href: "/projects", label: "Projects", icon: PROJECTS_ICON },
       { href: "/services", label: "Services", icon: SERVICES_ICON },
+      { href: "/service-requests", label: "Service Requests", icon: SERVICE_REQUESTS_ICON },
       { href: "/common-tasks", label: "Common Tasks", icon: COMMON_TASKS_ICON },
       { href: "/admin", label: "Admin", icon: ADMIN_ICON }
     );

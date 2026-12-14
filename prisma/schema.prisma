@@ -137,12 +137,13 @@ model User {
   department   Department
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  statusChanges        StepStatusLog[]      @relation("StatusChangedBy")
-  qcCheckedItems       ProcurementItem[]    @relation("QcCheckedBy")
-  qcCheckedGlassOrders GlassPurchaseOrder[] @relation("GlassQcCheckedBy")
-  notifications        Notification[]
-  followUpsCreated     FollowUpTask[]       @relation("FollowUpCreatedBy")
-  commonTasksCreated   CommonTask[]         @relation("CommonTaskCreatedBy")
+  statusChanges          StepStatusLog[]      @relation("StatusChangedBy")
+  qcCheckedItems         ProcurementItem[]    @relation("QcCheckedBy")
+  qcCheckedGlassOrders   GlassPurchaseOrder[] @relation("GlassQcCheckedBy")
+  notifications          Notification[]
+  followUpsCreated       FollowUpTask[]       @relation("FollowUpCreatedBy")
+  commonTasksCreated     CommonTask[]         @relation("CommonTaskCreatedBy")
+  serviceRequestsHandled ServiceRequest[]     @relation("ServiceRequestHandledBy")
 
   @@index([department])
   @@map("users")
@@ -371,8 +372,8 @@ model PhaseStep {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   statusLogs        StepStatusLog[]
-  blockedWorkBlocks WorkBlock[]     @relation("WorkBlockBlockedStep")
-  linkedWorkBlocks  WorkBlock[]     @relation("WorkBlockLinkedStep")
+  blockedWorkBlocks WorkBlock[]           @relation("WorkBlockBlockedStep")
+  linkedWorkBlocks  WorkBlock[]           @relation("WorkBlockLinkedStep")
   followUps         FollowUpTask[]
   notifications     Notification[]
   actionItems       PhaseStepActionItem[]
@@ -471,8 +472,8 @@ model ProcurementItem {
   // Deliberately no requirementCrossCheckPlannedOverride: its planned date is always Requirement
   // created's own (see computeAllProcurementPlannedDates), not independently computed or
   // overridable — moving Requirement created's planned date moves this one with it.
-  requirementCrossCheckAt   DateTime? @map("requirement_cross_check_at") @db.Timestamptz(3)
-  requirementCrossCheckNote String?   @map("requirement_cross_check_note") @db.Text
+  requirementCrossCheckAt    DateTime? @map("requirement_cross_check_at") @db.Timestamptz(3)
+  requirementCrossCheckNote  String?   @map("requirement_cross_check_note") @db.Text
   quoteCreatedAt             DateTime? @map("quote_created_at") @db.Timestamptz(3)
   quoteNote                  String?   @map("quote_note") @db.Text
   quotePlannedOverride       DateTime? @map("quote_planned_override") @db.Timestamptz(3)
@@ -757,7 +758,9 @@ model Service {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  items ServiceItem[]
+  items          ServiceItem[]
+  // The client request this service was raised from, if any (see ServiceRequest).
+  serviceRequest ServiceRequest?
 
   @@index([deletedAt])
   @@index([clientId])
@@ -775,7 +778,8 @@ model ServiceIssueType {
   name      String   @unique
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  services Service[]
+  services        Service[]
+  serviceRequests ServiceRequest[]
 
   @@map("service_issue_types")
 }
@@ -962,7 +966,6 @@ model TaskReview {
  * than another WorkBlock/WorkTask: an "Additional work" block is a piece of work in its own
  * right that someone decided the project needs, while a follow-up only exists in relation to
  * the thing it hangs off, and is listed and counted per card.
- *
  * Exactly one of the three anchor columns is set — enforced in the API rather than by the
  * database, the same way the rest of this schema handles "one of these" shapes. The Site QC
  * table anchors on 3E's own phase step, so it needs no anchor of its own.
@@ -1015,13 +1018,11 @@ model FollowUpTask {
  * Surfaced in that department's /my-tasks via buildCommonTaskTasks in unified-tasks.ts, and
  * completed the same "Mark complete" way as any other simple kind there — or directly from the
  * admin list (/common-tasks) itself.
- *
  * recurrence === "none" behaves exactly like a FollowUpTask: completing it sets actualDate and
  * it drops out of the open-tasks list for good. Anything else advances plannedDate forward by
  * its own interval the moment it's completed (see PATCH /api/common-tasks/[id]) and resets
  * actualDate to null, so the task simply reappears for its next cycle — lastCompletedAt is the
  * only trace that it was ever done, since actualDate itself never stays set for a recurring row.
- *
  * A recurring task can also be *skipped* (the same PATCH route, `skip: true`) — advances
  * plannedDate the same way completing it would, but leaves lastCompletedAt/lastCompletionNote
  * untouched, for a cycle that falls on a holiday and genuinely has nothing to record.
@@ -1033,22 +1034,22 @@ model CommonTask {
   department Department
   recurrence RecurrenceFrequency @default(none)
 
-  plannedDate DateTime  @map("planned_date") @db.Timestamptz(3)
-  actualDate  DateTime? @map("actual_date") @db.Timestamptz(3)
+  plannedDate        DateTime  @map("planned_date") @db.Timestamptz(3)
+  actualDate         DateTime? @map("actual_date") @db.Timestamptz(3)
   // Persists through a recurring task's own actualDate resets (see the model comment) — the
   // only record that it was ever done, and what the admin list (/common-tasks) shows as "last
   // completed" since actualDate itself is never a reliable signal for a recurring row.
-  lastCompletedAt DateTime? @map("last_completed_at") @db.Timestamptz(3)
+  lastCompletedAt    DateTime? @map("last_completed_at") @db.Timestamptz(3)
   // The standing instructions for the chore itself — set on creation, editable by an admin
   // editor same as taskLabel/department/recurrence. Deliberately never touched by completing
   // the task (see lastCompletionNote below) — a recurring task's own "what this is" shouldn't
   // get overwritten by whatever the last person who did it happened to type.
-  note String? @db.Text
+  note               String?   @db.Text
   // Whatever note was given *while completing* the task's current/most recent cycle — a
   // separate field from `note` above so a department's "did it, bin was already half full"
   // doesn't clobber the admin's own standing instructions. Reset to null on each new cycle's
   // completion, same reasoning as actualDate's own reset (see the model comment).
-  lastCompletionNote String? @map("last_completion_note") @db.Text
+  lastCompletionNote String?   @map("last_completion_note") @db.Text
 
   createdByUserId String? @map("created_by_user_id")
   createdBy       User?   @relation("CommonTaskCreatedBy", fields: [createdByUserId], references: [id])
@@ -1063,4 +1064,68 @@ model CommonTask {
   @@index([department, actualDate])
   @@index([deletedAt])
   @@map("common_tasks")
+}
+
+enum ServiceRequestStatus {
+  new
+  accepted
+  declined
+}
+
+// A service request a client sent from the public /request form, before anyone has looked at it.
+// Staff accept it (which creates a normal Service, linked back here) or decline it. Nothing here is
+// trusted: it comes from anyone on the internet, so it never creates a Client by itself.
+model ServiceRequest {
+  id     String @id @default(cuid())
+  // What the client is told to quote: SR-0042 (see formatRequestNumber).
+  number Int    @unique @default(autoincrement())
+
+  name        String
+  phone       String
+  location    String @db.Text
+  description String @db.Text
+
+  issueTypeId String?           @map("issue_type_id")
+  issueType   ServiceIssueType? @relation(fields: [issueTypeId], references: [id], onDelete: SetNull)
+
+  status        ServiceRequestStatus @default(new)
+  declineReason String?              @map("decline_reason") @db.Text
+
+  serviceId String?  @unique @map("service_id")
+  service   Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  handledById String?   @map("handled_by_id")
+  handledBy   User?     @relation("ServiceRequestHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
+  handledAt   DateTime? @map("handled_at") @db.Timestamptz(3)
+
+  // A keyed hash of the sender's IP address, only for limiting how many requests one sender can
+  // make in an hour. The address itself is never stored.
+  senderKey String @map("sender_key")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  attachments ServiceRequestAttachment[]
+
+  @@index([status])
+  @@index([senderKey, createdAt])
+  @@index([phone, createdAt])
+  @@map("service_requests")
+}
+
+// A photo or PDF sent with a service request. The bytes live in file storage (see
+// file-storage.ts), private, and are only ever served to signed-in staff.
+model ServiceRequestAttachment {
+  id               String         @id @default(cuid())
+  serviceRequestId String         @map("service_request_id")
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  fileName    String @map("file_name")
+  contentType String @map("content_type")
+  size        Int
+  storageKey  String @unique @map("storage_key")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([serviceRequestId])
+  @@map("service_request_attachments")
 }
